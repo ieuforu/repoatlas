@@ -26,6 +26,8 @@ export interface AtlasRendererCallbacks {
 const MINIMAP_W = 168;
 const MINIMAP_H = 105;
 const MINIMAP_MARGIN = 14;
+const ATLAS_CACHE_W = 3200;
+const ATLAS_CACHE_H = 2000;
 
 export class AtlasRenderer {
   private canvas: HTMLCanvasElement;
@@ -52,6 +54,7 @@ export class AtlasRenderer {
 
   private visibleFiles: FileRect[] = [];
   private minimapCache: HTMLCanvasElement | null = null;
+  private atlasCache: HTMLCanvasElement | null = null;
 
   private draggingCanvas = false;
   private draggingMinimap = false;
@@ -134,6 +137,7 @@ export class AtlasRenderer {
     this.hoveredFile = null;
     this.visibleFiles.length = 0;
     this.buildMinimapCache(layout);
+    this.buildAtlasCache();
     this.fitAll(true);
     this.render();
     this.emitPerf();
@@ -144,6 +148,7 @@ export class AtlasRenderer {
     this.style = style;
     if (this.layout) {
       this.buildMinimapCache(this.layout);
+      this.buildAtlasCache();
       this.render();
     }
   }
@@ -157,8 +162,15 @@ export class AtlasRenderer {
   }
 
   setFilters(searchQuery: string, languageFilter: string | null) {
-    this.searchQuery = searchQuery.trim().toLowerCase();
+    const nextSearch = searchQuery.trim().toLowerCase();
+    if (this.searchQuery === nextSearch && this.languageFilter === languageFilter) {
+      return;
+    }
+    this.searchQuery = nextSearch;
     this.languageFilter = languageFilter;
+    if (this.layout) {
+      this.buildAtlasCache();
+    }
   }
 
   setSelectedFileId(id: number | null) {
@@ -373,6 +385,35 @@ export class AtlasRenderer {
     return true;
   }
 
+  private buildAtlasCache() {
+    if (!this.layout) return;
+    if (!this.atlasCache) {
+      this.atlasCache = document.createElement('canvas');
+      this.atlasCache.width = ATLAS_CACHE_W;
+      this.atlasCache.height = ATLAS_CACHE_H;
+    }
+    const cctx = this.atlasCache.getContext('2d', { alpha: false });
+    if (!cctx) return;
+
+    const pal = STYLE_PALETTES[this.style];
+    const b = this.layout.bounds;
+    const cacheScale = ATLAS_CACHE_W / b.w;
+
+    cctx.save();
+    cctx.fillStyle = pal.backdrop;
+    cctx.fillRect(0, 0, ATLAS_CACHE_W, ATLAS_CACHE_H);
+    cctx.scale(cacheScale, cacheScale);
+
+    this.drawFrameAndDistricts(cctx, b, cacheScale);
+    if (this.style === 'city') {
+      const sortedAll = [...this.layout.files];
+      this.drawCityBuildings(cctx, sortedAll, cacheScale, false, false);
+    } else {
+      this.drawFlatFiles(cctx, this.layout.files, cacheScale, false);
+    }
+    cctx.restore();
+  }
+
   private render() {
     const ctx = this.ctx;
     const pal = STYLE_PALETTES[this.style];
@@ -401,15 +442,33 @@ export class AtlasRenderer {
     ctx.translate(this.viewport.x, this.viewport.y);
     ctx.scale(scale, scale);
 
-    this.drawFrameAndDistricts(ctx, viewBounds, scale);
+    // Hybrid LOD: use single-blit cached bitmap for dense overviews, vector QuadTree LOD when zoomed in.
+    const useOverviewCache = Boolean(this.atlasCache && this.visibleFiles.length > 900 && scale < 0.75);
+    if (useOverviewCache && this.atlasCache) {
+      const b = this.layout.bounds;
+      if (this.style === 'city') {
+        ctx.fillStyle = 'rgba(28, 27, 24, 0.14)';
+        ctx.fillRect(b.x + 26, b.y + 30, b.w, b.h);
+      }
+      ctx.drawImage(this.atlasCache, b.x, b.y, b.w, b.h);
 
-    if (this.style === 'city') {
-      this.drawCityBuildings(ctx, scale);
+      // Keep hover & selection responsive on top of cached overview.
+      if (this.style === 'city') {
+        const sel = this.selectedFileId !== null ? this.layout.files[this.selectedFileId - 1] : null;
+        if (sel) this.drawSingleCityBuilding(ctx, sel, scale, true, false, false);
+        if (this.hoveredFile && (!sel || this.hoveredFile.id !== sel.id)) {
+          this.drawSingleCityBuilding(ctx, this.hoveredFile, scale, true, false, false);
+        }
+      }
     } else {
-      this.drawFlatFiles(ctx, scale);
+      this.drawFrameAndDistricts(ctx, viewBounds, scale);
+      if (this.style === 'city') {
+        this.drawCityBuildings(ctx, this.visibleFiles, scale, true, true);
+      } else {
+        this.drawFlatFiles(ctx, this.visibleFiles, scale, true);
+      }
     }
 
-    // Selection & hover outline (skipped for city when highlighted in orange 3D)
     if (this.style !== 'city') {
       if (this.hoveredFile) {
         const h = this.hoveredFile;
@@ -485,7 +544,6 @@ export class AtlasRenderer {
     const b = this.layout.bounds;
 
     if (this.style === 'city') {
-      // Gallery plinth cast shadow
       ctx.fillStyle = 'rgba(28, 27, 24, 0.14)';
       ctx.fillRect(b.x + 26, b.y + 30, b.w, b.h);
     }
@@ -496,7 +554,6 @@ export class AtlasRenderer {
     ctx.lineWidth = (this.style === 'blueprint' ? 1.5 : 1.8) / scale;
     ctx.strokeRect(b.x, b.y, b.w, b.h);
 
-    // Die Shot corner fiducials + perimeter pin ticks
     if (this.style === 'die') {
       const tickStep = 140;
       const tickLen = 10 / scale;
@@ -535,7 +592,6 @@ export class AtlasRenderer {
       ctx.lineWidth = (dir.depth === 1 ? 1.2 : 0.75) / scale;
       ctx.strokeRect(dir.x, dir.y, dir.w, dir.h);
 
-      // Blueprint corner '+' registration marks on top-level districts
       if (this.style === 'blueprint' && dir.depth === 1 && sw >= 100) {
         const arm = 5 / scale;
         ctx.strokeStyle = '#171614';
@@ -586,12 +642,12 @@ export class AtlasRenderer {
     }
   }
 
-  private drawFlatFiles(ctx: CanvasRenderingContext2D, scale: number) {
+  private drawFlatFiles(ctx: CanvasRenderingContext2D, list: FileRect[], scale: number, allowLabels: boolean) {
     const pal = STYLE_PALETTES[this.style];
     const filterOn = this.isFilterActive();
 
-    for (let i = 0; i < this.visibleFiles.length; i++) {
-      const f = this.visibleFiles[i];
+    for (let i = 0; i < list.length; i++) {
+      const f = list[i];
       const sw = f.w * scale;
       const sh = f.h * scale;
       const matched = !filterOn || this.matchesFilter(f);
@@ -601,14 +657,12 @@ export class AtlasRenderer {
       ctx.fillStyle = tileColor;
       ctx.fillRect(f.x, f.y, f.w, f.h);
 
-      // Silicon wafer subtle top-left metallic sheen
       if (this.style === 'die' && sw >= 8 && sh >= 8 && matched) {
         ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
         ctx.fillRect(f.x, f.y, f.w, 1 / scale);
         ctx.fillRect(f.x, f.y, 1 / scale, f.h);
       }
 
-      // Blueprint architectural diagonal hatching for large files (>= 24 KB)
       if (this.style === 'blueprint' && f.size >= 24000 && sw >= 16 && sh >= 16 && matched) {
         ctx.save();
         ctx.beginPath();
@@ -626,13 +680,13 @@ export class AtlasRenderer {
         ctx.restore();
       }
 
-      if (sw >= 5 && sh >= 5) {
+      if (sw >= 8 && sh >= 8) {
         ctx.strokeStyle = filterOn && matched ? pal.tileMatchedStroke : pal.tileStroke;
         ctx.lineWidth = (filterOn && matched ? 1.3 : this.style === 'blueprint' ? 0.75 : 0.8) / scale;
         ctx.strokeRect(f.x, f.y, f.w, f.h);
       }
 
-      if (sw >= 48 && sh >= 18 && (!filterOn || matched)) {
+      if (allowLabels && sw >= 48 && sh >= 18 && (!filterOn || matched)) {
         ctx.globalAlpha = 1;
         const labelPx = Math.min(12, Math.max(9.5, Math.min(sw * 0.14, sh * 0.34)));
         const worldFont = labelPx / scale;
@@ -658,101 +712,108 @@ export class AtlasRenderer {
     ctx.globalAlpha = 1;
   }
 
-  private drawCityBuildings(ctx: CanvasRenderingContext2D, scale: number) {
+  private drawCityBuildings(
+    ctx: CanvasRenderingContext2D,
+    list: FileRect[],
+    scale: number,
+    allowLabels: boolean,
+    checkInteractive: boolean,
+  ) {
     const filterOn = this.isFilterActive();
+    list.sort((a, b) => a.y + a.h - (b.y + b.h));
 
-    // Sort back-to-front so foreground extruded towers cleanly occlude buildings behind them.
-    this.visibleFiles.sort((a, b) => a.y + a.h - (b.y + b.h));
-
-    for (let i = 0; i < this.visibleFiles.length; i++) {
-      const f = this.visibleFiles[i];
-      const sw = f.w * scale;
-      const sh = f.h * scale;
+    for (let i = 0; i < list.length; i++) {
+      const f = list[i];
       const matched = !filterOn || this.matchesFilter(f);
       const isActive =
-        (this.hoveredFile && this.hoveredFile.id === f.id) ||
-        this.selectedFileId === f.id ||
+        (checkInteractive &&
+          ((this.hoveredFile && this.hoveredFile.id === f.id) || this.selectedFileId === f.id)) ||
         (filterOn && matched);
-
-      const shade = isActive ? CITY_HIGHLIGHT_SHADE : getCityShade(f.language);
-
-      // Logarithmic tower elevation proportional to byte size
-      const rawExtrude = Math.min(34, Math.max(2.5, Math.log2(Math.max(f.size, 256) / 180) * 4.4));
-      const maxForTile = Math.max(2, Math.min(rawExtrude, Math.min(f.w, f.h) * 0.72 + 10));
-      const extrude = isActive ? maxForTile * 1.15 : maxForTile;
-      const dx = extrude * 0.42;
-      const dy = extrude * 0.68;
-
-      ctx.globalAlpha = filterOn && !matched ? 0.2 : 1;
-
-      // Fast 2-rect LOD when zoomed far out on massive repos
-      if (sw < 3.6 && sh < 3.6) {
-        ctx.fillStyle = shade.side;
-        ctx.fillRect(f.x + 1 / scale, f.y + 1 / scale, f.w, f.h);
-        ctx.fillStyle = shade.top;
-        ctx.fillRect(f.x - dx * 0.4, f.y - dy * 0.4, f.w, f.h);
-        continue;
-      }
-
-      // Soft cast shadow on plinth
-      ctx.fillStyle = 'rgba(28, 27, 24, 0.16)';
-      ctx.fillRect(f.x + dx * 0.65, f.y + dy * 0.35, f.w, f.h);
-
-      const rx = f.x - dx;
-      const ry = f.y - dy;
-
-      // Right vertical facade
-      ctx.fillStyle = shade.side;
-      ctx.beginPath();
-      ctx.moveTo(rx + f.w, ry);
-      ctx.lineTo(f.x + f.w, f.y);
-      ctx.lineTo(f.x + f.w, f.y + f.h);
-      ctx.lineTo(rx + f.w, ry + f.h);
-      ctx.closePath();
-      ctx.fill();
-
-      // Front vertical facade
-      ctx.fillStyle = shade.front;
-      ctx.beginPath();
-      ctx.moveTo(rx, ry + f.h);
-      ctx.lineTo(rx + f.w, ry + f.h);
-      ctx.lineTo(f.x + f.w, f.y + f.h);
-      ctx.lineTo(f.x, f.y + f.h);
-      ctx.closePath();
-      ctx.fill();
-
-      // Lit top roof face
-      ctx.fillStyle = shade.top;
-      ctx.fillRect(rx, ry, f.w, f.h);
-
-      if (sw >= 6 && sh >= 6) {
-        ctx.strokeStyle = isActive ? '#1c1b18' : 'rgba(28, 27, 24, 0.32)';
-        ctx.lineWidth = (isActive ? 1.2 : 0.7) / scale;
-        ctx.strokeRect(rx, ry, f.w, f.h);
-      }
-
-      // Semantic Zoom roof labels
-      if (sw >= 48 && sh >= 18 && (!filterOn || matched)) {
-        const labelPx = Math.min(11.5, Math.max(9.5, Math.min(sw * 0.14, sh * 0.34)));
-        ctx.font = `600 ${labelPx / scale}px ui-monospace, SFMono-Regular, Menlo, monospace`;
-        ctx.fillStyle = isActive ? '#ffffff' : '#1c1b18';
-        ctx.textBaseline = 'top';
-
-        const padX = 4 / scale;
-        const padY = 3 / scale;
-        const title = fitText(ctx, f.name, f.w - padX * 2.8);
-        if (title) {
-          ctx.fillText(title, rx + padX, ry + padY);
-        }
-        if (sh >= 34 && sw >= 58) {
-          const subPx = Math.max(8.5, labelPx - 2);
-          ctx.font = `500 ${subPx / scale}px ui-monospace, SFMono-Regular, Menlo, monospace`;
-          ctx.fillStyle = isActive ? 'rgba(255,255,255,0.86)' : 'rgba(28, 27, 24, 0.65)';
-          ctx.fillText(formatBytes(f.size), rx + padX, ry + padY + (labelPx + 2) / scale);
-        }
-      }
+      this.drawSingleCityBuilding(ctx, f, scale, isActive, filterOn && !matched, allowLabels);
     }
     ctx.globalAlpha = 1;
+  }
+
+  private drawSingleCityBuilding(
+    ctx: CanvasRenderingContext2D,
+    f: FileRect,
+    scale: number,
+    isActive: boolean,
+    dimmed: boolean,
+    allowLabels: boolean,
+  ) {
+    const sw = f.w * scale;
+    const sh = f.h * scale;
+    const shade = isActive ? CITY_HIGHLIGHT_SHADE : getCityShade(f.language);
+
+    const rawExtrude = Math.min(34, Math.max(2.5, Math.log2(Math.max(f.size, 256) / 180) * 4.4));
+    const maxForTile = Math.max(2, Math.min(rawExtrude, Math.min(f.w, f.h) * 0.72 + 10));
+    const extrude = isActive ? maxForTile * 1.15 : maxForTile;
+    const dx = extrude * 0.42;
+    const dy = extrude * 0.68;
+
+    ctx.globalAlpha = dimmed ? 0.2 : 1;
+
+    if (sw < 3.6 && sh < 3.6) {
+      ctx.fillStyle = shade.side;
+      ctx.fillRect(f.x + 1 / scale, f.y + 1 / scale, f.w, f.h);
+      ctx.fillStyle = shade.top;
+      ctx.fillRect(f.x - dx * 0.4, f.y - dy * 0.4, f.w, f.h);
+      return;
+    }
+
+    ctx.fillStyle = 'rgba(28, 27, 24, 0.16)';
+    ctx.fillRect(f.x + dx * 0.65, f.y + dy * 0.35, f.w, f.h);
+
+    const rx = f.x - dx;
+    const ry = f.y - dy;
+
+    ctx.fillStyle = shade.side;
+    ctx.beginPath();
+    ctx.moveTo(rx + f.w, ry);
+    ctx.lineTo(f.x + f.w, f.y);
+    ctx.lineTo(f.x + f.w, f.y + f.h);
+    ctx.lineTo(rx + f.w, ry + f.h);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = shade.front;
+    ctx.beginPath();
+    ctx.moveTo(rx, ry + f.h);
+    ctx.lineTo(rx + f.w, ry + f.h);
+    ctx.lineTo(f.x + f.w, f.y + f.h);
+    ctx.lineTo(f.x, f.y + f.h);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = shade.top;
+    ctx.fillRect(rx, ry, f.w, f.h);
+
+    if (sw >= 8 && sh >= 8) {
+      ctx.strokeStyle = isActive ? '#1c1b18' : 'rgba(28, 27, 24, 0.32)';
+      ctx.lineWidth = (isActive ? 1.2 : 0.7) / scale;
+      ctx.strokeRect(rx, ry, f.w, f.h);
+    }
+
+    if (allowLabels && sw >= 48 && sh >= 18 && !dimmed) {
+      const labelPx = Math.min(11.5, Math.max(9.5, Math.min(sw * 0.14, sh * 0.34)));
+      ctx.font = `600 ${labelPx / scale}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+      ctx.fillStyle = isActive ? '#ffffff' : '#1c1b18';
+      ctx.textBaseline = 'top';
+
+      const padX = 4 / scale;
+      const padY = 3 / scale;
+      const title = fitText(ctx, f.name, f.w - padX * 2.8);
+      if (title) {
+        ctx.fillText(title, rx + padX, ry + padY);
+      }
+      if (sh >= 34 && sw >= 58) {
+        const subPx = Math.max(8.5, labelPx - 2);
+        ctx.font = `500 ${subPx / scale}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+        ctx.fillStyle = isActive ? 'rgba(255,255,255,0.86)' : 'rgba(28, 27, 24, 0.65)';
+        ctx.fillText(formatBytes(f.size), rx + padX, ry + padY + (labelPx + 2) / scale);
+      }
+    }
   }
 
   private drawHoverChip(ctx: CanvasRenderingContext2D, file: FileRect) {

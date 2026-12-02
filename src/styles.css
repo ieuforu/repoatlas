@@ -1,8 +1,8 @@
 :root {
   color-scheme: dark;
   --bg: #0a0b0e;
-  --panel: rgba(16, 19, 25, 0.9);
-  --panel-hover: rgba(28, 33, 44, 0.96);
+  --panel: rgba(16, 19, 25, 0.96);
+  --panel-hover: rgba(28, 33, 44, 0.98);
   --border: rgba(212, 163, 89, 0.25);
   --border-strong: rgba(212, 163, 89, 0.5);
   --ink: #f3efe6;
@@ -21,7 +21,7 @@
 [data-theme='blueprint'] {
   color-scheme: light;
   --bg: #f3efe6;
-  --panel: rgba(247, 244, 236, 0.94);
+  --panel: rgba(247, 244, 236, 0.97);
   --panel-hover: #ffffff;
   --border: rgba(23, 22, 20, 0.34);
   --border-strong: #171614;
@@ -41,7 +41,7 @@
 [data-theme='city'] {
   color-scheme: light;
   --bg: #e7e4dd;
-  --panel: rgba(242, 239, 233, 0.92);
+  --panel: rgba(242, 239, 233, 0.96);
   --panel-hover: #fbfaf7;
   --border: rgba(28, 27, 24, 0.2);
   --border-strong: rgba(28, 27, 24, 0.45);
@@ -136,7 +136,6 @@ button {
   border: 1px solid var(--border);
   font-size: 13px;
   font-weight: 700;
-  backdrop-filter: blur(10px);
 }
 
 .brand-dot {
@@ -177,7 +176,6 @@ button {
   border-radius: var(--radius-ui);
   background: var(--panel);
   border: 1px solid var(--border);
-  backdrop-filter: blur(10px);
 }
 
 .style-tab {
@@ -218,7 +216,6 @@ button {
   border-radius: var(--radius-ui);
   background: var(--panel);
   border: 1px solid var(--border);
-  backdrop-filter: blur(10px);
 }
 
 .repo-input {
@@ -254,7 +251,6 @@ button {
   font-size: 12px;
   font-weight: 600;
   transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
-  backdrop-filter: blur(10px);
 }
 
 .btn-chip:hover,
@@ -318,7 +314,6 @@ button {
   color: var(--ink);
   font-size: 12px;
   outline: none;
-  backdrop-filter: blur(10px);
 }
 
 .search-input::placeholder {
@@ -392,7 +387,6 @@ button {
   border-radius: var(--radius-card);
   background: var(--panel);
   border: 1px solid var(--border);
-  backdrop-filter: blur(10px);
   font-variant-numeric: tabular-nums;
 }
 
@@ -431,7 +425,6 @@ button {
   border-radius: var(--radius-card);
   background: var(--panel);
   border: 1px solid var(--border);
-  backdrop-filter: blur(10px);
 }
 
 .inspector-head {
