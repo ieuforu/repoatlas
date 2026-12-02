@@ -2,6 +2,8 @@
 
 **Turn any GitHub repository into an interactive 120fps silicon die shot** — powered by a Squarified Treemap layout, zero-allocation QuadTree spatial indexing, semantic zoom, and live GitHub Trees API loading.
 
+**Live demo:** [https://atlas.selena.ink](https://atlas.selena.ink)
+
 ## Features
 
 - **Silicon Die Shot Aesthetic**: Photolithography metallic palette, perimeter pin-ticks, `BLK-01` silkscreen district headers, and laser-gold QuadTree X-Ray overlay (`Q`).

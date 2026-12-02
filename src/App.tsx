@@ -303,6 +303,14 @@ export function App() {
                 >
                   Token / Keys
                 </button>
+                <a
+                  className="btn-chip link-btn"
+                  href="https://github.com/ieuforu/repoatlas"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  GitHub ↗
+                </a>
               </div>
             </header>
 
