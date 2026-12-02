@@ -1,0 +1,522 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { fetchGitHubRepo, fetchRawFilePreview, parseRepoInput } from './data/github';
+import { formatBytes } from './data/languages';
+import { PRESET_DATASETS } from './data/presets';
+import type { FileRect, PerfStats, RepoDataset } from './data/types';
+import { AtlasRenderer } from './engine/renderer';
+import { type AtlasLayout, buildAtlasLayout } from './engine/treemap';
+
+const DEFAULT_PERF: PerfStats = {
+  fps: 60,
+  frameMs: 0,
+  queryMs: 0,
+  drawnFiles: 0,
+  totalFiles: 0,
+  culledPct: 0,
+  zoom: 0.25,
+  quadNodesVisited: 0,
+};
+
+export function App() {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const rendererRef = useRef<AtlasRenderer | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const dialogRef = useRef<HTMLDialogElement | null>(null);
+
+  const [dataset, setDataset] = useState<RepoDataset>(PRESET_DATASETS[0]);
+  const [repoInput, setRepoInput] = useState('facebook/react');
+  const [token, setToken] = useState('');
+  const [loadingRepo, setLoadingRepo] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const [xray, setXray] = useState(false);
+  const [zenMode, setZenMode] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [languageFilter, setLanguageFilter] = useState<string | null>(null);
+
+  const [selectedFile, setSelectedFile] = useState<FileRect | null>(null);
+  const [previewText, setPreviewText] = useState<string | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [perf, setPerf] = useState<PerfStats>(DEFAULT_PERF);
+
+  const layout: AtlasLayout = useMemo(() => buildAtlasLayout(dataset, 4800, 3000), [dataset]);
+
+  const matchingFiles = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q && !languageFilter) return layout.files;
+    return layout.files.filter((f) => {
+      if (languageFilter && f.language !== languageFilter) return false;
+      if (q && !f.path.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [layout.files, searchQuery, languageFilter]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const renderer = new AtlasRenderer(canvas, {
+      onSelectFile: (file) => {
+        setSelectedFile(file);
+        setPreviewText(null);
+        setPreviewError(null);
+      },
+      onPerfUpdate: (stats) => setPerf(stats),
+    });
+    rendererRef.current = renderer;
+    renderer.start();
+
+    const onResize = () => renderer.resize();
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      renderer.handleWheel(e.clientX, e.clientY, e.deltaY, e.deltaX, e.ctrlKey);
+    };
+
+    window.addEventListener('resize', onResize);
+    canvas.addEventListener('wheel', onWheel, { passive: false });
+
+    return () => {
+      window.removeEventListener('resize', onResize);
+      canvas.removeEventListener('wheel', onWheel);
+      renderer.destroy();
+      rendererRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    setSelectedFile(null);
+    setPreviewText(null);
+    setPreviewError(null);
+    setLanguageFilter(null);
+    setSearchQuery('');
+    rendererRef.current?.setLayout(layout);
+  }, [layout]);
+
+  useEffect(() => {
+    rendererRef.current?.setXRay(xray);
+  }, [xray]);
+
+  useEffect(() => {
+    rendererRef.current?.setFilters(searchQuery, languageFilter);
+  }, [searchQuery, languageFilter]);
+
+  useEffect(() => {
+    rendererRef.current?.setMinimapVisible(!zenMode);
+  }, [zenMode]);
+
+  // Light-dismiss fallback for browsers lacking <dialog closedby="any">
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if ('closedBy' in HTMLDialogElement.prototype) return;
+
+    const outside = (e: PointerEvent) => {
+      const r = dialog.getBoundingClientRect();
+      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+    };
+
+    let pressedOutside = false;
+    const onDown = (e: PointerEvent) => {
+      pressedOutside = outside(e);
+    };
+    const onUp = (e: PointerEvent) => {
+      if (pressedOutside && outside(e)) {
+        dialog.close();
+      }
+    };
+
+    dialog.addEventListener('pointerdown', onDown);
+    dialog.addEventListener('pointerup', onUp);
+    return () => {
+      dialog.removeEventListener('pointerdown', onDown);
+      dialog.removeEventListener('pointerup', onUp);
+    };
+  }, []);
+
+  // Keyboard shortcuts: Q (QuadTree X-Ray), 0 (Fit All), H (Record View), / (Focus Search)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (dialogRef.current?.open) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') {
+        if (e.key === 'Escape') {
+          (e.target as HTMLElement).blur();
+        }
+        return;
+      }
+
+      if (e.key === '/') {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+      } else if (e.key.toLowerCase() === 'q') {
+        setXray((v) => !v);
+      } else if (e.key === '0') {
+        rendererRef.current?.fitAll();
+      } else if (e.key.toLowerCase() === 'h') {
+        setZenMode((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  const handleLoadGitHub = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const parsed = parseRepoInput(repoInput);
+    if (!parsed) {
+      setLoadError('Enter "owner/repo" or a GitHub URL (e.g. facebook/react).');
+      return;
+    }
+
+    setLoadingRepo(true);
+    setLoadError(null);
+    try {
+      const loaded = await fetchGitHubRepo(parsed.owner, parsed.repo, parsed.branch, token);
+      if (loaded.files.length === 0) {
+        setLoadError(`Repository "${parsed.owner}/${parsed.repo}" has no blob files.`);
+      } else {
+        setDataset(loaded);
+      }
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Failed to load repository.');
+    } finally {
+      setLoadingRepo(false);
+    }
+  };
+
+  const handlePreviewSource = async () => {
+    if (!selectedFile || dataset.source !== 'github') return;
+    setPreviewLoading(true);
+    setPreviewError(null);
+    try {
+      const text = await fetchRawFilePreview(
+        dataset.owner,
+        dataset.repo,
+        dataset.branch,
+        selectedFile.path,
+        token,
+      );
+      setPreviewText(text);
+    } catch (err) {
+      setPreviewError(err instanceof Error ? err.message : 'Failed to fetch preview.');
+    } finally {
+      setPreviewLoading(false);
+    }
+  };
+
+  const presetLabels: Record<string, string> = {
+    'preset:monorepo-5k': '5k Monorepo',
+    'preset:megarepo-25k': '25k Stress',
+    'preset:simulator-re': 'simulator-re',
+    'preset:deskclub': 'deskclub',
+  };
+
+  const hasFilter = searchQuery.trim().length > 0 || languageFilter !== null;
+
+  return (
+    <main className="atlas-shell">
+      <canvas
+        ref={canvasRef}
+        className="atlas-canvas"
+        aria-label="RepoAtlas interactive repository treemap canvas"
+        onPointerDown={(e) => rendererRef.current?.handlePointerDown(e.clientX, e.clientY)}
+        onPointerMove={(e) => rendererRef.current?.handlePointerMove(e.clientX, e.clientY)}
+        onPointerUp={(e) => rendererRef.current?.handlePointerUp(e.clientX, e.clientY)}
+        onDoubleClick={(e) => rendererRef.current?.handleDoubleClick(e.clientX, e.clientY)}
+      />
+
+      {!zenMode ? (
+        <>
+          <div className="hud-top-stack">
+            <header className="topbar">
+              <div className="topbar-left">
+                <div className="brand-pill">
+                  <span className="brand-dot" aria-hidden="true" />
+                  <span>RepoAtlas</span>
+                  <span className="repo-badge">
+                    {dataset.owner}/{dataset.repo}
+                  </span>
+                </div>
+
+                <form className="repo-form" onSubmit={(e) => void handleLoadGitHub(e)}>
+                  <input
+                    type="text"
+                    className="repo-input"
+                    value={repoInput}
+                    onChange={(e) => setRepoInput(e.target.value)}
+                    placeholder="owner/repo or GitHub URL"
+                    aria-label="GitHub repository owner and name"
+                  />
+                  <button type="submit" className="btn-accent" disabled={loadingRepo}>
+                    {loadingRepo ? 'Mapping…' : 'Map'}
+                  </button>
+                </form>
+
+                <div className="preset-group" role="group" aria-label="Built-in repository presets">
+                  {PRESET_DATASETS.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      className={`btn-chip ${dataset.id === preset.id ? 'is-active' : ''}`}
+                      onClick={() => {
+                        setLoadError(null);
+                        setDataset(preset);
+                      }}
+                    >
+                      {presetLabels[preset.id] ?? preset.repo}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="topbar-right">
+                <button
+                  type="button"
+                  className={`btn-chip ${xray ? 'is-xray' : ''}`}
+                  aria-pressed={xray}
+                  onClick={() => setXray((v) => !v)}
+                  title="Toggle QuadTree spatial subdivision overlay (Q)"
+                >
+                  QuadTree X-Ray
+                </button>
+                <button
+                  type="button"
+                  className="btn-chip"
+                  onClick={() => rendererRef.current?.fitAll()}
+                  title="Reset camera to fit whole repository (0)"
+                >
+                  Fit (0)
+                </button>
+                <button
+                  type="button"
+                  className="btn-chip"
+                  onClick={() => setZenMode(true)}
+                  title="Hide UI overlays for clean recording (H)"
+                >
+                  Record View
+                </button>
+                <button
+                  type="button"
+                  className="btn-chip"
+                  onClick={() => dialogRef.current?.showModal()}
+                >
+                  Token / Keys
+                </button>
+              </div>
+            </header>
+
+            <section className="filter-bar" aria-label="Search and language filters">
+              <div className="search-wrap">
+                <input
+                  ref={searchInputRef}
+                  type="search"
+                  className="search-input"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Filter files by path… (/)"
+                  aria-label="Filter files by path"
+                />
+                {hasFilter && (
+                  <button
+                    type="button"
+                    className="btn-mini"
+                    onClick={() => rendererRef.current?.flyToMatches(matchingFiles)}
+                    disabled={matchingFiles.length === 0}
+                  >
+                    Fly ({matchingFiles.length})
+                  </button>
+                )}
+              </div>
+
+              <div className="lang-strip">
+                {layout.languages.slice(0, 6).map((lang) => {
+                  const active = languageFilter === lang.language;
+                  return (
+                    <button
+                      key={lang.language}
+                      type="button"
+                      className={`lang-chip ${active ? 'is-active' : ''}`}
+                      onClick={() => setLanguageFilter(active ? null : lang.language)}
+                    >
+                      <span className="lang-swatch" style={{ backgroundColor: lang.color }} aria-hidden="true" />
+                      <span>{lang.language}</span>
+                      <span className="lang-count">{lang.count.toLocaleString()}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+
+            {loadError && (
+              <div className="error-toast" role="alert">
+                <span>{loadError}</span>
+                <button type="button" className="btn-close-sm" onClick={() => setLoadError(null)} aria-label="Dismiss error">
+                  ×
+                </button>
+              </div>
+            )}
+
+            {dataset.truncated && (
+              <div className="warn-pill">
+                GitHub truncated tree at 100k+ entries; displaying returned blobs.
+              </div>
+            )}
+          </div>
+
+          <aside className="perf-hud" aria-label="Spatial index and rendering performance">
+            <div className="perf-cell">
+              <span className="perf-label">FPS</span>
+              <span className="perf-value">{perf.fps}</span>
+            </div>
+            <div className="perf-cell">
+              <span className="perf-label">FRAME</span>
+              <span className="perf-value">{perf.frameMs.toFixed(1)} ms</span>
+            </div>
+            <div className="perf-cell">
+              <span className="perf-label">QT QUERY</span>
+              <span className="perf-value">{perf.queryMs.toFixed(2)} ms</span>
+            </div>
+            <div className="perf-cell">
+              <span className="perf-label">VISIBLE</span>
+              <span className="perf-value">
+                {perf.drawnFiles.toLocaleString()} / {perf.totalFiles.toLocaleString()}
+              </span>
+            </div>
+            <div className="perf-cell">
+              <span className="perf-label">CULLED</span>
+              <span className="perf-value perf-cyan">{perf.culledPct.toFixed(1)}%</span>
+            </div>
+            <div className="perf-cell">
+              <span className="perf-label">ZOOM</span>
+              <span className="perf-value">{perf.zoom.toFixed(2)}×</span>
+            </div>
+            <div className="perf-cell">
+              <span className="perf-label">LAYOUT</span>
+              <span className="perf-value">{layout.buildMs.toFixed(0)} ms</span>
+            </div>
+          </aside>
+
+          {selectedFile && (
+            <aside className="inspector-card" aria-label="Selected file details">
+              <div className="inspector-head">
+                <div className="inspector-title">
+                  <span className="lang-swatch" style={{ backgroundColor: selectedFile.color }} aria-hidden="true" />
+                  <strong>{selectedFile.name}</strong>
+                </div>
+                <button
+                  type="button"
+                  className="btn-close-sm"
+                  aria-label="Close file details"
+                  onClick={() => {
+                    setSelectedFile(null);
+                    rendererRef.current?.setSelectedFileId(null);
+                  }}
+                >
+                  ×
+                </button>
+              </div>
+
+              <div className="inspector-path">{selectedFile.path}</div>
+
+              <div className="inspector-meta">
+                <span className="meta-tag">{selectedFile.language}</span>
+                <span className="meta-tag">{formatBytes(selectedFile.size)}</span>
+                <span className="meta-tag">{selectedFile.dirPath}</span>
+              </div>
+
+              <div className="inspector-actions">
+                <button
+                  type="button"
+                  className="btn-mini"
+                  onClick={() => rendererRef.current?.flyToRect(selectedFile)}
+                >
+                  Zoom to File
+                </button>
+
+                {dataset.source === 'github' && (
+                  <>
+                    <a
+                      className="btn-mini link-btn"
+                      href={`https://github.com/${dataset.owner}/${dataset.repo}/blob/${dataset.branch}/${selectedFile.path}`}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      Open on GitHub ↗
+                    </a>
+                    <button
+                      type="button"
+                      className="btn-mini"
+                      onClick={() => void handlePreviewSource()}
+                      disabled={previewLoading}
+                    >
+                      {previewLoading ? 'Loading…' : 'Preview Source'}
+                    </button>
+                  </>
+                )}
+              </div>
+
+              {previewError && <p className="preview-error">{previewError}</p>}
+              {previewText !== null && <pre className="preview-code">{previewText}</pre>}
+            </aside>
+          )}
+        </>
+      ) : (
+        <button
+          type="button"
+          className="zen-restore"
+          onClick={() => setZenMode(false)}
+          title="Restore overlays (H)"
+        >
+          Show HUD (H)
+        </button>
+      )}
+
+      <dialog
+        ref={dialogRef}
+        id="atlas-settings-dialog"
+        aria-labelledby="settings-dialog-title"
+        {...({ closedby: 'any' } as Record<string, string>)}
+      >
+        <div className="dialog-card">
+          <div className="dialog-head">
+            <h1 id="settings-dialog-title">GitHub Token &amp; Keyboard Shortcuts</h1>
+            <form method="dialog">
+              <button type="submit" className="btn-close-sm" aria-label="Close dialog" autoFocus>
+                ×
+              </button>
+            </form>
+          </div>
+
+          <label className="field-label" htmlFor="gh-token-input">
+            Optional GitHub Personal Access Token (in-memory only, raises rate limit from 60 to 5,000 req/hr)
+          </label>
+          <input
+            id="gh-token-input"
+            type="password"
+            className="token-input"
+            value={token}
+            onChange={(e) => setToken(e.target.value)}
+            placeholder="github_pat_... (never saved to disk)"
+            autoComplete="off"
+          />
+
+          <div className="shortcut-grid">
+            <div><kbd>Drag</kbd> Pan atlas (or drag minimap)</div>
+            <div><kbd>Scroll / Pinch</kbd> Zoom to cursor</div>
+            <div><kbd>Double-click</kbd> Fly into directory</div>
+            <div><kbd>Q</kbd> Toggle QuadTree X-Ray</div>
+            <div><kbd>0</kbd> Fit whole repository</div>
+            <div><kbd>/</kbd> Search file paths</div>
+            <div><kbd>H</kbd> Record View (hide HUD)</div>
+          </div>
+
+          <form method="dialog" className="dialog-footer">
+            <button type="submit" className="btn-accent">
+              Done
+            </button>
+          </form>
+        </div>
+      </dialog>
+    </main>
+  );
+}

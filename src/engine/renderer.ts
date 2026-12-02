@@ -1,0 +1,674 @@
+import { formatBytes } from '../data/languages';
+import type { DirRect, FileRect, PerfStats, Rect } from '../data/types';
+import { rectIntersects } from './quadtree';
+import type { AtlasLayout } from './treemap';
+import {
+  computeFitViewport,
+  screenToWorld,
+  type Viewport,
+  visibleWorldBounds,
+  worldToScreen,
+  zoomAt,
+} from './viewport';
+
+export interface AtlasRendererCallbacks {
+  onSelectFile?: (file: FileRect | null) => void;
+  onPerfUpdate?: (stats: PerfStats) => void;
+}
+
+const MINIMAP_W = 168;
+const MINIMAP_H = 105;
+const MINIMAP_MARGIN = 14;
+
+export class AtlasRenderer {
+  private canvas: HTMLCanvasElement;
+  private ctx: CanvasRenderingContext2D;
+  private layout: AtlasLayout | null = null;
+  private callbacks: AtlasRendererCallbacks;
+
+  private viewport: Viewport = { x: 0, y: 0, scale: 0.25 };
+  private targetViewport: Viewport | null = null;
+
+  private screenW = 1280;
+  private screenH = 800;
+  private dpr = 1;
+
+  private xray = false;
+  private showMinimap = true;
+  private reducedMotion = false;
+  private searchQuery = '';
+  private languageFilter: string | null = null;
+
+  private selectedFileId: number | null = null;
+  private hoveredFile: FileRect | null = null;
+
+  private visibleFiles: FileRect[] = [];
+  private minimapCache: HTMLCanvasElement | null = null;
+
+  private draggingCanvas = false;
+  private draggingMinimap = false;
+  private dragMoved = false;
+  private lastPointerX = 0;
+  private lastPointerY = 0;
+
+  private rafId: number | null = null;
+  private lastFrameTs = 0;
+  private lastPerfEmitTs = 0;
+  private fpsAccum = 0;
+  private fpsFrames = 0;
+  private currentFps = 60;
+  private lastFrameMs = 0;
+  private lastQueryMs = 0;
+  private lastNodesVisited = 0;
+
+  constructor(canvas: HTMLCanvasElement, callbacks: AtlasRendererCallbacks = {}) {
+    this.canvas = canvas;
+    const ctx = canvas.getContext('2d', { alpha: false });
+    if (!ctx) throw new Error('Could not initialize 2D canvas context');
+    this.ctx = ctx;
+    this.callbacks = callbacks;
+
+    if (typeof window !== 'undefined' && window.matchMedia) {
+      const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+      this.reducedMotion = mq.matches;
+      mq.addEventListener?.('change', (ev) => {
+        this.reducedMotion = ev.matches;
+      });
+    }
+
+    this.resize();
+  }
+
+  start() {
+    if (this.rafId !== null) return;
+    this.lastFrameTs = performance.now();
+    this.lastPerfEmitTs = this.lastFrameTs;
+
+    const frame = (now: number) => {
+      const dt = Math.min(0.05, Math.max(0.001, (now - this.lastFrameTs) / 1000));
+      this.lastFrameTs = now;
+
+      this.stepCamera(dt);
+      const t0 = performance.now();
+      this.render();
+      const renderElapsed = performance.now() - t0;
+
+      this.lastFrameMs = this.lastFrameMs * 0.8 + renderElapsed * 0.2;
+      this.fpsAccum += dt;
+      this.fpsFrames += 1;
+      if (this.fpsAccum >= 0.4) {
+        this.currentFps = Math.round(this.fpsFrames / this.fpsAccum);
+        this.fpsAccum = 0;
+        this.fpsFrames = 0;
+      }
+
+      if (now - this.lastPerfEmitTs >= 250) {
+        this.lastPerfEmitTs = now;
+        this.emitPerf();
+      }
+
+      this.rafId = requestAnimationFrame(frame);
+    };
+
+    this.rafId = requestAnimationFrame(frame);
+  }
+
+  destroy() {
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+  }
+
+  setLayout(layout: AtlasLayout) {
+    this.layout = layout;
+    this.selectedFileId = null;
+    this.hoveredFile = null;
+    this.visibleFiles.length = 0;
+    this.buildMinimapCache(layout);
+    this.fitAll(true);
+    this.render();
+    this.emitPerf();
+  }
+
+  setXRay(enabled: boolean) {
+    this.xray = enabled;
+  }
+
+  setMinimapVisible(visible: boolean) {
+    this.showMinimap = visible;
+  }
+
+  setFilters(searchQuery: string, languageFilter: string | null) {
+    this.searchQuery = searchQuery.trim().toLowerCase();
+    this.languageFilter = languageFilter;
+  }
+
+  setSelectedFileId(id: number | null) {
+    this.selectedFileId = id;
+  }
+
+  fitAll(instant = false) {
+    if (!this.layout) return;
+    const target = computeFitViewport(this.layout.bounds, this.screenW, this.screenH);
+    if (instant || this.reducedMotion) {
+      this.viewport = target;
+      this.targetViewport = null;
+    } else {
+      this.targetViewport = target;
+    }
+  }
+
+  flyToRect(rect: Rect) {
+    const target = computeFitViewport(rect, this.screenW, this.screenH, 86, 68, 48);
+    if (this.reducedMotion) {
+      this.viewport = target;
+      this.targetViewport = null;
+    } else {
+      this.targetViewport = target;
+    }
+  }
+
+  flyToMatches(matches: FileRect[]) {
+    if (matches.length === 0) return;
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const m of matches) {
+      if (m.x < minX) minX = m.x;
+      if (m.y < minY) minY = m.y;
+      if (m.x + m.w > maxX) maxX = m.x + m.w;
+      if (m.y + m.h > maxY) maxY = m.y + m.h;
+    }
+    this.flyToRect({
+      x: minX,
+      y: minY,
+      w: Math.max(80, maxX - minX),
+      h: Math.max(80, maxY - minY),
+    });
+  }
+
+  resize() {
+    const rect = this.canvas.getBoundingClientRect();
+    this.screenW = Math.max(320, rect.width || window.innerWidth);
+    this.screenH = Math.max(240, rect.height || window.innerHeight);
+    this.dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+
+    this.canvas.width = Math.round(this.screenW * this.dpr);
+    this.canvas.height = Math.round(this.screenH * this.dpr);
+
+    if (this.layout && !this.draggingCanvas) {
+      // Keep layout nicely centered on initial resize when close to fit scale.
+    }
+  }
+
+  handlePointerDown(clientX: number, clientY: number) {
+    const rect = this.canvas.getBoundingClientRect();
+    const sx = clientX - rect.left;
+    const sy = clientY - rect.top;
+
+    this.lastPointerX = sx;
+    this.lastPointerY = sy;
+    this.dragMoved = false;
+    this.targetViewport = null;
+
+    if (this.isInsideMinimap(sx, sy)) {
+      this.draggingMinimap = true;
+      this.panViaMinimap(sx, sy);
+      return;
+    }
+
+    this.draggingCanvas = true;
+    this.canvas.style.cursor = 'grabbing';
+  }
+
+  handlePointerMove(clientX: number, clientY: number) {
+    const rect = this.canvas.getBoundingClientRect();
+    const sx = clientX - rect.left;
+    const sy = clientY - rect.top;
+
+    if (this.draggingMinimap) {
+      this.dragMoved = true;
+      this.panViaMinimap(sx, sy);
+      return;
+    }
+
+    if (this.draggingCanvas) {
+      const dx = sx - this.lastPointerX;
+      const dy = sy - this.lastPointerY;
+      if (Math.abs(dx) > 2 || Math.abs(dy) > 2) {
+        this.dragMoved = true;
+      }
+      this.viewport.x += dx;
+      this.viewport.y += dy;
+      this.lastPointerX = sx;
+      this.lastPointerY = sy;
+      return;
+    }
+
+    if (this.isInsideMinimap(sx, sy)) {
+      this.hoveredFile = null;
+      this.canvas.style.cursor = 'crosshair';
+      return;
+    }
+
+    if (!this.layout) return;
+    const world = screenToWorld(this.viewport, sx, sy);
+    const hit = this.layout.quadTree.hitTest(world.x, world.y);
+    this.hoveredFile = hit;
+    this.canvas.style.cursor = hit ? 'pointer' : 'grab';
+  }
+
+  handlePointerUp(clientX: number, clientY: number) {
+    const wasDraggingMinimap = this.draggingMinimap;
+    const wasMoved = this.dragMoved;
+    this.draggingCanvas = false;
+    this.draggingMinimap = false;
+    this.canvas.style.cursor = this.hoveredFile ? 'pointer' : 'grab';
+
+    if (wasDraggingMinimap || wasMoved || !this.layout) return;
+
+    const rect = this.canvas.getBoundingClientRect();
+    const sx = clientX - rect.left;
+    const sy = clientY - rect.top;
+    if (this.isInsideMinimap(sx, sy)) return;
+
+    const world = screenToWorld(this.viewport, sx, sy);
+    const hit = this.layout.quadTree.hitTest(world.x, world.y);
+    this.selectedFileId = hit ? hit.id : null;
+    this.callbacks.onSelectFile?.(hit);
+  }
+
+  handleDoubleClick(clientX: number, clientY: number) {
+    if (!this.layout) return;
+    const rect = this.canvas.getBoundingClientRect();
+    const sx = clientX - rect.left;
+    const sy = clientY - rect.top;
+    if (this.isInsideMinimap(sx, sy)) return;
+
+    const world = screenToWorld(this.viewport, sx, sy);
+    const parent = this.findSmallestDirAt(world.x, world.y);
+    const hitFile = this.layout.quadTree.hitTest(world.x, world.y);
+
+    if (parent && parent.w * this.viewport.scale < this.screenW * 0.55) {
+      this.flyToRect(parent);
+    } else if (hitFile) {
+      this.flyToRect(hitFile);
+    } else if (parent) {
+      this.flyToRect(parent);
+    }
+  }
+
+  handleWheel(clientX: number, clientY: number, deltaY: number, deltaX: number, ctrlKey: boolean) {
+    const rect = this.canvas.getBoundingClientRect();
+    const sx = clientX - rect.left;
+    const sy = clientY - rect.top;
+    this.targetViewport = null;
+
+    // Trackpad pinch sets ctrlKey=true, or regular wheel zooms smoothly toward cursor.
+    if (ctrlKey || Math.abs(deltaY) >= Math.abs(deltaX)) {
+      const clamped = Math.max(-180, Math.min(180, deltaY));
+      const factor = Math.exp(-clamped * (ctrlKey ? 0.01 : 0.0022));
+      zoomAt(this.viewport, sx, sy, factor);
+    } else {
+      this.viewport.x -= deltaX;
+      this.viewport.y -= deltaY;
+    }
+  }
+
+  private findSmallestDirAt(wx: number, wy: number): DirRect | null {
+    if (!this.layout) return null;
+    let best: DirRect | null = null;
+    for (const d of this.layout.dirs) {
+      if (wx >= d.x && wx <= d.x + d.w && wy >= d.y && wy <= d.y + d.h) {
+        if (!best || d.depth >= best.depth) {
+          best = d;
+        }
+      }
+    }
+    return best;
+  }
+
+  private stepCamera(dt: number) {
+    if (!this.targetViewport) return;
+    const t = 1 - Math.exp(-12 * dt);
+    this.viewport.x += (this.targetViewport.x - this.viewport.x) * t;
+    this.viewport.y += (this.targetViewport.y - this.viewport.y) * t;
+    this.viewport.scale += (this.targetViewport.scale - this.viewport.scale) * t;
+
+    if (
+      Math.abs(this.targetViewport.x - this.viewport.x) < 0.4 &&
+      Math.abs(this.targetViewport.y - this.viewport.y) < 0.4 &&
+      Math.abs(this.targetViewport.scale - this.viewport.scale) < 0.001
+    ) {
+      this.viewport = this.targetViewport;
+      this.targetViewport = null;
+    }
+  }
+
+  private isFilterActive(): boolean {
+    return this.searchQuery.length > 0 || this.languageFilter !== null;
+  }
+
+  private matchesFilter(file: FileRect): boolean {
+    if (this.languageFilter && file.language !== this.languageFilter) {
+      return false;
+    }
+    if (this.searchQuery && !file.path.toLowerCase().includes(this.searchQuery)) {
+      return false;
+    }
+    return true;
+  }
+
+  private render() {
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+
+    // Deep cartographic space backdrop
+    ctx.fillStyle = '#0b0f17';
+    ctx.fillRect(0, 0, this.screenW, this.screenH);
+
+    if (!this.layout) {
+      ctx.restore();
+      return;
+    }
+
+    const viewBounds = visibleWorldBounds(this.viewport, this.screenW, this.screenH);
+    const scale = this.viewport.scale;
+
+    // Subtle world dot grid
+    this.drawBackdropGrid(ctx, viewBounds, scale);
+
+    // Query QuadTree (zero-allocation reuse of this.visibleFiles)
+    const qStart = performance.now();
+    this.lastNodesVisited = this.layout.quadTree.queryRange(viewBounds, this.visibleFiles);
+    this.lastQueryMs = this.lastQueryMs * 0.7 + (performance.now() - qStart) * 0.3;
+
+    ctx.save();
+    ctx.translate(this.viewport.x, this.viewport.y);
+    ctx.scale(scale, scale);
+
+    // Outer atlas frame
+    ctx.fillStyle = '#0f1623';
+    ctx.fillRect(this.layout.bounds.x, this.layout.bounds.y, this.layout.bounds.w, this.layout.bounds.h);
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
+    ctx.lineWidth = 1.5 / scale;
+    ctx.strokeRect(this.layout.bounds.x, this.layout.bounds.y, this.layout.bounds.w, this.layout.bounds.h);
+
+    // Draw district containers (LOD based on projected screen size)
+    for (let i = 0; i < this.layout.dirs.length; i++) {
+      const dir = this.layout.dirs[i];
+      if (!rectIntersects(dir, viewBounds)) continue;
+      const sw = dir.w * scale;
+      const sh = dir.h * scale;
+      if (sw < 28 || sh < 20) continue;
+
+      ctx.fillStyle = dir.depth === 1 ? 'rgba(20, 29, 46, 0.72)' : 'rgba(15, 23, 38, 0.48)';
+      ctx.fillRect(dir.x, dir.y, dir.w, dir.h);
+
+      ctx.strokeStyle = dir.depth === 1 ? 'rgba(148, 163, 184, 0.28)' : 'rgba(148, 163, 184, 0.14)';
+      ctx.lineWidth = (dir.depth === 1 ? 1.25 : 0.85) / scale;
+      ctx.strokeRect(dir.x, dir.y, dir.w, dir.h);
+
+      if (dir.headerH > 0 && sw >= 76 && dir.headerH * scale >= 9) {
+        const fontSize = Math.min(12 / scale, dir.headerH * 0.66);
+        const topPad = (dir.headerH - fontSize) * 0.45;
+        ctx.fillStyle = dir.accentColor;
+        ctx.fillRect(dir.x + 4 / scale, dir.y + topPad, 3 / scale, fontSize);
+        ctx.fillStyle = dir.depth === 1 ? '#e2e8f0' : '#94a3b8';
+        ctx.font = `600 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+        ctx.textBaseline = 'top';
+        const label = fitText(ctx, `${dir.name} (${dir.fileCount})`, dir.w - 14 / scale);
+        if (label) {
+          ctx.fillText(label, dir.x + 10 / scale, dir.y + topPad);
+        }
+      }
+    }
+
+    // Draw culled visible file tiles with semantic LOD
+    const filterOn = this.isFilterActive();
+    for (let i = 0; i < this.visibleFiles.length; i++) {
+      const f = this.visibleFiles[i];
+      const sw = f.w * scale;
+      const sh = f.h * scale;
+      const matched = !filterOn || this.matchesFilter(f);
+
+      ctx.globalAlpha = matched ? 0.92 : 0.14;
+      ctx.fillStyle = f.color;
+      ctx.fillRect(f.x, f.y, f.w, f.h);
+
+      if (sw >= 5 && sh >= 5) {
+        ctx.strokeStyle =
+          filterOn && matched
+            ? 'rgba(248, 250, 252, 0.72)'
+            : 'rgba(11, 15, 23, 0.55)';
+        ctx.lineWidth = (filterOn && matched ? 1.2 : 0.75) / scale;
+        ctx.strokeRect(f.x, f.y, f.w, f.h);
+      }
+
+      // Semantic Zoom: reveal crisp filename and size when tile is large enough on screen
+      if (sw >= 48 && sh >= 18 && (!filterOn || matched)) {
+        ctx.globalAlpha = 1;
+        const labelPx = Math.min(12, Math.max(9.5, Math.min(sw * 0.14, sh * 0.34)));
+        const worldFont = labelPx / scale;
+        ctx.font = `600 ${worldFont}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+        ctx.fillStyle = '#090d16';
+        ctx.textBaseline = 'top';
+
+        const padX = 4 / scale;
+        const padY = 3 / scale;
+        const title = fitText(ctx, f.name, f.w - padX * 2);
+        if (title) {
+          ctx.fillText(title, f.x + padX, f.y + padY);
+        }
+
+        if (sh >= 34 && sw >= 58) {
+          const subPx = Math.max(8.5, labelPx - 2);
+          ctx.font = `500 ${subPx / scale}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+          ctx.fillStyle = 'rgba(9, 13, 22, 0.78)';
+          ctx.fillText(formatBytes(f.size), f.x + padX, f.y + padY + (labelPx + 2) / scale);
+        }
+      }
+    }
+    ctx.globalAlpha = 1;
+
+    // Selection & hover highlights
+    if (this.hoveredFile) {
+      const h = this.hoveredFile;
+      ctx.strokeStyle = '#f8fafc';
+      ctx.lineWidth = 2 / scale;
+      ctx.strokeRect(h.x, h.y, h.w, h.h);
+    }
+    if (this.selectedFileId !== null) {
+      const sel = this.layout.files[this.selectedFileId - 1];
+      if (sel) {
+        ctx.strokeStyle = '#fbbf24';
+        ctx.lineWidth = 2.5 / scale;
+        ctx.strokeRect(sel.x, sel.y, sel.w, sel.h);
+      }
+    }
+
+    // QuadTree X-Ray spatial subdivision overlay
+    if (this.xray) {
+      this.layout.quadTree.drawDebug(ctx, viewBounds, scale);
+    }
+
+    ctx.restore();
+
+    // Hover floating tag in screen space (stays readable even at tiny zoom levels)
+    if (this.hoveredFile && !this.draggingCanvas) {
+      this.drawHoverChip(ctx, this.hoveredFile);
+    }
+
+    // Minimap in bottom-right
+    if (this.showMinimap) {
+      this.drawMinimap(ctx, viewBounds);
+    }
+
+    ctx.restore();
+  }
+
+  private drawBackdropGrid(ctx: CanvasRenderingContext2D, viewBounds: Rect, scale: number) {
+    const stepWorld = scale < 0.25 ? 240 : scale < 1 ? 120 : 48;
+    const startX = Math.floor(viewBounds.x / stepWorld) * stepWorld;
+    const startY = Math.floor(viewBounds.y / stepWorld) * stepWorld;
+    const endX = viewBounds.x + viewBounds.w;
+    const endY = viewBounds.y + viewBounds.h;
+
+    ctx.fillStyle = 'rgba(148, 163, 184, 0.14)';
+    for (let wx = startX; wx <= endX; wx += stepWorld) {
+      const sx = wx * scale + this.viewport.x;
+      for (let wy = startY; wy <= endY; wy += stepWorld) {
+        const sy = wy * scale + this.viewport.y;
+        ctx.fillRect(Math.round(sx), Math.round(sy), 1, 1);
+      }
+    }
+  }
+
+  private drawHoverChip(ctx: CanvasRenderingContext2D, file: FileRect) {
+    const screen = worldToScreen(this.viewport, file.x + file.w * 0.5, file.y);
+    const label = `${file.path} · ${formatBytes(file.size)}`;
+    ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, monospace';
+    const textW = Math.ceil(ctx.measureText(label).width);
+    const chipW = textW + 18;
+    const chipH = 24;
+    const cx = Math.max(12, Math.min(this.screenW - chipW - 12, Math.round(screen.x - chipW / 2)));
+    const cy = Math.max(66, Math.round(screen.y - chipH - 8));
+
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.94)';
+    ctx.beginPath();
+    ctx.roundRect(cx, cy, chipW, chipH, 6);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(248, 250, 252, 0.22)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.fillStyle = file.color;
+    ctx.fillRect(cx + 7, cy + 8, 7, 7);
+
+    ctx.fillStyle = '#f8fafc';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, cx + 18, cy + chipH / 2 + 0.5);
+  }
+
+  private buildMinimapCache(layout: AtlasLayout) {
+    const off = document.createElement('canvas');
+    off.width = MINIMAP_W * 2;
+    off.height = MINIMAP_H * 2;
+    const octx = off.getContext('2d');
+    if (!octx) return;
+
+    octx.fillStyle = '#0f1623';
+    octx.fillRect(0, 0, off.width, off.height);
+
+    const sx = off.width / layout.bounds.w;
+    const sy = off.height / layout.bounds.h;
+    for (let i = 0; i < layout.files.length; i++) {
+      const f = layout.files[i];
+      octx.fillStyle = f.color;
+      octx.fillRect(f.x * sx, f.y * sy, Math.max(1, f.w * sx), Math.max(1, f.h * sy));
+    }
+    this.minimapCache = off;
+  }
+
+  private minimapRect(): Rect {
+    return {
+      x: this.screenW - MINIMAP_W - MINIMAP_MARGIN,
+      y: this.screenH - MINIMAP_H - MINIMAP_MARGIN,
+      w: MINIMAP_W,
+      h: MINIMAP_H,
+    };
+  }
+
+  private isInsideMinimap(sx: number, sy: number): boolean {
+    if (!this.showMinimap) return false;
+    const m = this.minimapRect();
+    return sx >= m.x && sx <= m.x + m.w && sy >= m.y && sy <= m.y + m.h;
+  }
+
+  private panViaMinimap(sx: number, sy: number) {
+    if (!this.layout) return;
+    const m = this.minimapRect();
+    const nx = Math.max(0, Math.min(1, (sx - m.x) / m.w));
+    const ny = Math.max(0, Math.min(1, (sy - m.y) / m.h));
+    const worldX = this.layout.bounds.x + nx * this.layout.bounds.w;
+    const worldY = this.layout.bounds.y + ny * this.layout.bounds.h;
+
+    this.viewport.x = this.screenW * 0.5 - worldX * this.viewport.scale;
+    this.viewport.y = this.screenH * 0.5 - worldY * this.viewport.scale;
+  }
+
+  private drawMinimap(ctx: CanvasRenderingContext2D, viewBounds: Rect) {
+    if (!this.layout || !this.minimapCache) return;
+    const m = this.minimapRect();
+
+    ctx.save();
+    ctx.fillStyle = 'rgba(11, 15, 23, 0.92)';
+    ctx.beginPath();
+    ctx.roundRect(m.x - 2, m.y - 2, m.w + 4, m.h + 4, 8);
+    ctx.fill();
+
+    ctx.drawImage(this.minimapCache, m.x, m.y, m.w, m.h);
+
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(m.x, m.y, m.w, m.h);
+
+    // Clip active viewport indicator inside minimap
+    ctx.beginPath();
+    ctx.rect(m.x, m.y, m.w, m.h);
+    ctx.clip();
+
+    const rx = m.x + ((viewBounds.x - this.layout.bounds.x) / this.layout.bounds.w) * m.w;
+    const ry = m.y + ((viewBounds.y - this.layout.bounds.y) / this.layout.bounds.h) * m.h;
+    const rw = (viewBounds.w / this.layout.bounds.w) * m.w;
+    const rh = (viewBounds.h / this.layout.bounds.h) * m.h;
+
+    ctx.fillStyle = 'rgba(251, 191, 36, 0.14)';
+    ctx.fillRect(rx, ry, rw, rh);
+    ctx.strokeStyle = '#fbbf24';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(rx, ry, rw, rh);
+
+    ctx.restore();
+  }
+
+  private emitPerf() {
+    if (!this.layout) return;
+    const total = this.layout.files.length;
+    const drawn = this.visibleFiles.length;
+    const culledPct = total > 0 ? Math.max(0, Math.min(100, ((total - drawn) / total) * 100)) : 0;
+    this.callbacks.onPerfUpdate?.({
+      fps: this.currentFps,
+      frameMs: Number(this.lastFrameMs.toFixed(2)),
+      queryMs: Number(this.lastQueryMs.toFixed(3)),
+      drawnFiles: drawn,
+      totalFiles: total,
+      culledPct: Number(culledPct.toFixed(1)),
+      zoom: Number(this.viewport.scale.toFixed(2)),
+      quadNodesVisited: this.lastNodesVisited,
+    });
+  }
+}
+
+function fitText(ctx: CanvasRenderingContext2D, text: string, maxWorldWidth: number): string {
+  if (maxWorldWidth <= 0) return '';
+  if (ctx.measureText(text).width <= maxWorldWidth) return text;
+  if (text.length <= 3) return '';
+  let lo = 1;
+  let hi = text.length - 1;
+  let best = '';
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const candidate = `${text.slice(0, mid)}…`;
+    if (ctx.measureText(candidate).width <= maxWorldWidth) {
+      best = candidate;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return best;
+}
