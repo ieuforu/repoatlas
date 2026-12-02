@@ -45,8 +45,8 @@ export function computeFitViewport(
   target: Rect,
   screenWidth: number,
   screenHeight: number,
-  paddingTop = screenWidth < 1420 ? 130 : 100,
-  paddingBottom = 68,
+  paddingTop = screenWidth < 1680 ? 144 : 108,
+  paddingBottom = 72,
   paddingSide = 32,
 ): Viewport {
   const availW = Math.max(120, screenWidth - paddingSide * 2);

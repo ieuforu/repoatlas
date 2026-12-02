@@ -127,18 +127,18 @@ export class QuadTree<T extends SpatialItem> {
     return null;
   }
 
-  drawDebug(ctx: CanvasRenderingContext2D, viewBounds: Rect, scale: number) {
+  drawDebug(ctx: CanvasRenderingContext2D, viewBounds: Rect, scale: number, rgbColor = '34, 211, 238') {
     if (!rectIntersects(this.bounds, viewBounds)) {
       return;
     }
 
-    const alpha = 0.16 + (this.depth / this.maxDepth) * 0.45;
-    ctx.strokeStyle = `rgba(34, 211, 238, ${alpha})`;
+    const alpha = 0.2 + (this.depth / this.maxDepth) * 0.5;
+    ctx.strokeStyle = `rgba(${rgbColor}, ${alpha})`;
     ctx.lineWidth = 1 / scale;
     ctx.strokeRect(this.bounds.x, this.bounds.y, this.bounds.w, this.bounds.h);
 
     if (this.depth > 0 && this.bounds.w * scale > 84 && this.bounds.h * scale > 28) {
-      ctx.fillStyle = `rgba(34, 211, 238, ${Math.min(0.85, alpha + 0.15)})`;
+      ctx.fillStyle = `rgba(${rgbColor}, ${Math.min(0.92, alpha + 0.18)})`;
       ctx.font = `600 ${10 / scale}px ui-monospace, SFMono-Regular, Menlo, monospace`;
       ctx.textBaseline = 'top';
       ctx.fillText(
@@ -150,7 +150,7 @@ export class QuadTree<T extends SpatialItem> {
 
     if (this.children) {
       for (let i = 0; i < 4; i++) {
-        this.children[i].drawDebug(ctx, viewBounds, scale);
+        this.children[i].drawDebug(ctx, viewBounds, scale, rgbColor);
       }
     }
   }

@@ -4,6 +4,10 @@
 
 ## Features
 
+- **Three Visual Styles (`1` / `2` / `3`)**:
+  - **Die Shot (`1`)**: Silicon wafer photolithography palette, bus lanes, perimeter pin ticks, and `BLK-01` silkscreen captions.
+  - **Blueprint (`2`)**: Warm archival drafting paper, millimeter grid, mineral ink washes, corner `+` registration marks, and diagonal CAD hatching on large files.
+  - **2.5D City (`3`)**: Architectural white-model extruded towers scaled logarithmically by file byte size, with international orange (`#ff4d00`) highlights.
 - **Any Public GitHub Repo**: Paste `owner/repo` or a GitHub URL to map its entire file tree into directory neighborhoods colored by language and sized by byte weight.
 - **Zero-Allocation QuadTree Spatial Index**: `queryRange` reuses a single array with monotonically increasing query IDs (`_lastQueryId`) to cull off-screen tiles in sub-millisecond time—even on 25,000-file monorepos.
 - **QuadTree X-Ray (`Q`)**: Toggle the live spatial subdivision overlay to watch the QuadTree prune quadrants outside the viewport in real time.
@@ -47,6 +51,7 @@ pnpm preview
 
 | Key | Action |
 |---|---|
+| `1` / `2` / `3` | Switch between Die Shot, Blueprint, and 2.5D City |
 | `Q` | Toggle QuadTree X-Ray overlay |
 | `0` | Fit entire repository |
 | `/` | Focus path search filter |

@@ -1,12 +1,61 @@
 :root {
   color-scheme: dark;
-  --bg: #0b0f17;
-  --panel: rgba(15, 23, 42, 0.88);
-  --border: rgba(148, 163, 184, 0.2);
-  --ink: #f8fafc;
-  --muted: #94a3b8;
-  --accent: #38bdf8;
-  --cyan: #22d3ee;
+  --bg: #0a0b0e;
+  --panel: rgba(16, 19, 25, 0.9);
+  --panel-hover: rgba(28, 33, 44, 0.96);
+  --border: rgba(212, 163, 89, 0.25);
+  --border-strong: rgba(212, 163, 89, 0.5);
+  --ink: #f3efe6;
+  --muted: #9ca3af;
+  --accent: #d4a359;
+  --accent-ink: #0a0b0e;
+  --active-bg: rgba(212, 163, 89, 0.16);
+  --xray-fg: #f5b446;
+  --tag-bg: rgba(255, 255, 255, 0.08);
+  --code-bg: #07080a;
+  --dialog-bg: #12151c;
+  --radius-ui: 999px;
+  --radius-card: 10px;
+}
+
+[data-theme='blueprint'] {
+  color-scheme: light;
+  --bg: #f3efe6;
+  --panel: rgba(247, 244, 236, 0.94);
+  --panel-hover: #ffffff;
+  --border: rgba(23, 22, 20, 0.34);
+  --border-strong: #171614;
+  --ink: #171614;
+  --muted: #57524a;
+  --accent: #d9381e;
+  --accent-ink: #f7f4ec;
+  --active-bg: rgba(217, 56, 30, 0.12);
+  --xray-fg: #d9381e;
+  --tag-bg: rgba(23, 22, 20, 0.07);
+  --code-bg: #ede7da;
+  --dialog-bg: #f7f4ec;
+  --radius-ui: 2px;
+  --radius-card: 3px;
+}
+
+[data-theme='city'] {
+  color-scheme: light;
+  --bg: #e7e4dd;
+  --panel: rgba(242, 239, 233, 0.92);
+  --panel-hover: #fbfaf7;
+  --border: rgba(28, 27, 24, 0.2);
+  --border-strong: rgba(28, 27, 24, 0.45);
+  --ink: #1c1b18;
+  --muted: #666158;
+  --accent: #ff4d00;
+  --accent-ink: #ffffff;
+  --active-bg: rgba(255, 77, 0, 0.12);
+  --xray-fg: #2563eb;
+  --tag-bg: rgba(28, 27, 24, 0.07);
+  --code-bg: #ebe7de;
+  --dialog-bg: #f4f1eb;
+  --radius-ui: 6px;
+  --radius-card: 8px;
 }
 
 * {
@@ -29,6 +78,8 @@ body,
   position: relative;
   width: 100%;
   height: 100%;
+  background: var(--bg);
+  color: var(--ink);
 }
 
 .atlas-canvas {
@@ -80,7 +131,7 @@ button {
   align-items: center;
   gap: 8px;
   padding: 6px 11px;
-  border-radius: 999px;
+  border-radius: var(--radius-ui);
   background: var(--panel);
   border: 1px solid var(--border);
   font-size: 13px;
@@ -92,16 +143,16 @@ button {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: var(--cyan);
+  background: var(--accent);
 }
 
 @media (prefers-reduced-motion: no-preference) {
   .brand-dot {
-    animation: pulse-cyan 2.8s ease-in-out infinite;
+    animation: pulse-accent 2.8s ease-in-out infinite;
   }
 }
 
-@keyframes pulse-cyan {
+@keyframes pulse-accent {
   0%,
   100% {
     opacity: 1;
@@ -118,19 +169,60 @@ button {
   color: var(--accent);
 }
 
+.style-tabs {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px;
+  gap: 2px;
+  border-radius: var(--radius-ui);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  backdrop-filter: blur(10px);
+}
+
+.style-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: var(--radius-ui);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.style-tab:hover {
+  color: var(--ink);
+  background: var(--tag-bg);
+}
+
+.style-tab.is-selected {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.tab-key {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  opacity: 0.75;
+}
+
 .repo-form {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   padding: 3px;
-  border-radius: 999px;
+  border-radius: var(--radius-ui);
   background: var(--panel);
   border: 1px solid var(--border);
   backdrop-filter: blur(10px);
 }
 
 .repo-input {
-  width: 185px;
+  width: 170px;
   border: none;
   background: transparent;
   color: var(--ink);
@@ -155,7 +247,7 @@ button {
 .lang-chip,
 .zen-restore {
   padding: 6px 11px;
-  border-radius: 999px;
+  border-radius: var(--radius-ui);
   border: 1px solid var(--border);
   background: var(--panel);
   color: var(--ink);
@@ -169,31 +261,31 @@ button {
 .lang-chip:hover,
 .btn-mini:hover,
 .zen-restore:hover {
-  background: rgba(30, 41, 59, 0.96);
-  border-color: rgba(148, 163, 184, 0.45);
+  background: var(--panel-hover);
+  border-color: var(--border-strong);
 }
 
 .btn-chip.is-active {
-  background: rgba(56, 189, 248, 0.16);
-  border-color: rgba(56, 189, 248, 0.55);
-  color: #bae6fd;
+  background: var(--active-bg);
+  border-color: var(--accent);
+  color: var(--ink);
 }
 
 .btn-chip.is-xray {
-  background: rgba(34, 211, 238, 0.18);
-  border-color: var(--cyan);
-  color: #a5f3fc;
+  background: var(--active-bg);
+  border-color: var(--xray-fg);
+  color: var(--xray-fg);
 }
 
 .btn-accent {
-  background: #38bdf8;
-  border-color: #7dd3fc;
-  color: #090d16;
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
   padding: 5px 12px;
 }
 
 .btn-accent:hover:not(:disabled) {
-  background: #67d0fa;
+  filter: brightness(1.08);
 }
 
 .btn-accent:disabled {
@@ -218,15 +310,19 @@ button {
 }
 
 .search-input {
-  width: 220px;
+  width: 210px;
   padding: 6px 11px;
-  border-radius: 999px;
+  border-radius: var(--radius-ui);
   border: 1px solid var(--border);
   background: var(--panel);
   color: var(--ink);
   font-size: 12px;
   outline: none;
   backdrop-filter: blur(10px);
+}
+
+.search-input::placeholder {
+  color: var(--muted);
 }
 
 .search-input:focus {
@@ -242,14 +338,15 @@ button {
 }
 
 .lang-chip.is-active {
-  background: rgba(248, 250, 252, 0.14);
-  border-color: rgba(248, 250, 252, 0.55);
+  background: var(--active-bg);
+  border-color: var(--accent);
 }
 
 .lang-swatch {
   width: 8px;
   height: 8px;
   border-radius: 2px;
+  border: 1px solid rgba(0, 0, 0, 0.2);
   flex-shrink: 0;
 }
 
@@ -266,10 +363,10 @@ button {
   gap: 10px;
   max-width: 520px;
   padding: 8px 12px;
-  border-radius: 10px;
-  background: rgba(69, 10, 10, 0.92);
-  border: 1px solid rgba(248, 113, 113, 0.45);
-  color: #fecaca;
+  border-radius: var(--radius-card);
+  background: rgba(127, 29, 29, 0.94);
+  border: 1px solid rgba(248, 113, 113, 0.55);
+  color: #fef2f2;
   font-size: 12px;
 }
 
@@ -277,10 +374,10 @@ button {
   align-self: flex-end;
   pointer-events: auto;
   padding: 6px 10px;
-  border-radius: 8px;
-  background: rgba(66, 32, 6, 0.9);
-  border: 1px solid rgba(251, 191, 36, 0.4);
-  color: #fde68a;
+  border-radius: var(--radius-card);
+  background: rgba(120, 53, 15, 0.92);
+  border: 1px solid rgba(251, 191, 36, 0.5);
+  color: #fef3c7;
   font-size: 11px;
 }
 
@@ -292,7 +389,7 @@ button {
   flex-wrap: wrap;
   gap: 12px;
   padding: 9px 14px;
-  border-radius: 12px;
+  border-radius: var(--radius-card);
   background: var(--panel);
   border: 1px solid var(--border);
   backdrop-filter: blur(10px);
@@ -319,7 +416,7 @@ button {
 }
 
 .perf-cyan {
-  color: var(--cyan);
+  color: var(--accent);
 }
 
 .inspector-card {
@@ -327,11 +424,11 @@ button {
   right: 12px;
   bottom: 132px;
   width: min(350px, calc(100vw - 24px));
-  max-height: calc(100vh - 240px);
+  max-height: calc(100vh - 260px);
   display: flex;
   flex-direction: column;
   padding: 12px 14px;
-  border-radius: 12px;
+  border-radius: var(--radius-card);
   background: var(--panel);
   border: 1px solid var(--border);
   backdrop-filter: blur(10px);
@@ -369,9 +466,9 @@ button {
 
 .meta-tag {
   padding: 3px 7px;
-  border-radius: 6px;
-  background: rgba(255, 255, 255, 0.07);
-  color: #cbd5e1;
+  border-radius: 4px;
+  background: var(--tag-bg);
+  color: var(--ink);
   font-size: 11px;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
@@ -396,17 +493,17 @@ button {
 
 .preview-error {
   margin: 8px 0 0;
-  color: #fca5a5;
+  color: #dc2626;
   font-size: 11px;
 }
 
 .preview-code {
   margin: 10px 0 0;
   padding: 10px;
-  border-radius: 8px;
-  background: #060910;
-  border: 1px solid rgba(148, 163, 184, 0.16);
-  color: #cbd5e1;
+  border-radius: 6px;
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  color: var(--ink);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 11px;
   line-height: 1.45;
@@ -417,7 +514,7 @@ button {
 .btn-close-sm {
   width: 24px;
   height: 24px;
-  border-radius: 6px;
+  border-radius: 4px;
   border: 1px solid var(--border);
   background: transparent;
   color: var(--muted);
@@ -428,14 +525,14 @@ button {
 
 .btn-close-sm:hover {
   color: var(--ink);
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--tag-bg);
 }
 
 .zen-restore {
   position: absolute;
   top: 12px;
   right: 12px;
-  opacity: 0.72;
+  opacity: 0.78;
 }
 
 .zen-restore:hover {
@@ -446,12 +543,12 @@ button {
 dialog {
   margin: auto;
   padding: 0;
-  border: 1px solid rgba(148, 163, 184, 0.28);
-  border-radius: 14px;
-  background: #0f172a;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-card);
+  background: var(--dialog-bg);
   color: var(--ink);
-  width: min(490px, calc(100vw - 24px));
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+  width: min(500px, calc(100vw - 24px));
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
 }
 
 dialog[open] {
@@ -463,7 +560,7 @@ dialog:modal {
 }
 
 dialog::backdrop {
-  background: rgba(6, 9, 16, 0.72);
+  background: rgba(10, 12, 16, 0.62);
   overflow: hidden;
   overscroll-behavior: contain;
 }
@@ -496,9 +593,9 @@ dialog::backdrop {
 .token-input {
   width: 100%;
   padding: 8px 10px;
-  border-radius: 8px;
+  border-radius: 6px;
   border: 1px solid var(--border);
-  background: #060910;
+  background: var(--code-bg);
   color: var(--ink);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 12px;
@@ -510,14 +607,14 @@ dialog::backdrop {
   gap: 8px 12px;
   margin: 14px 0 16px;
   font-size: 12px;
-  color: #cbd5e1;
+  color: var(--ink);
 }
 
 .shortcut-grid kbd {
   padding: 2px 6px;
-  border-radius: 5px;
-  background: rgba(255, 255, 255, 0.09);
-  border: 1px solid rgba(148, 163, 184, 0.28);
+  border-radius: 4px;
+  background: var(--tag-bg);
+  border: 1px solid var(--border);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 11px;
   margin-right: 6px;
