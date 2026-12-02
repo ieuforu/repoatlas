@@ -45,7 +45,7 @@ export function computeFitViewport(
   target: Rect,
   screenWidth: number,
   screenHeight: number,
-  paddingTop = screenWidth < 1680 ? 144 : 108,
+  paddingTop = screenWidth < 1380 ? 128 : 98,
   paddingBottom = 72,
   paddingSide = 32,
 ): Viewport {

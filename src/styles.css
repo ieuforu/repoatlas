@@ -18,46 +18,6 @@
   --radius-card: 10px;
 }
 
-[data-theme='blueprint'] {
-  color-scheme: light;
-  --bg: #f3efe6;
-  --panel: rgba(247, 244, 236, 0.97);
-  --panel-hover: #ffffff;
-  --border: rgba(23, 22, 20, 0.34);
-  --border-strong: #171614;
-  --ink: #171614;
-  --muted: #57524a;
-  --accent: #d9381e;
-  --accent-ink: #f7f4ec;
-  --active-bg: rgba(217, 56, 30, 0.12);
-  --xray-fg: #d9381e;
-  --tag-bg: rgba(23, 22, 20, 0.07);
-  --code-bg: #ede7da;
-  --dialog-bg: #f7f4ec;
-  --radius-ui: 2px;
-  --radius-card: 3px;
-}
-
-[data-theme='city'] {
-  color-scheme: light;
-  --bg: #e7e4dd;
-  --panel: rgba(242, 239, 233, 0.96);
-  --panel-hover: #fbfaf7;
-  --border: rgba(28, 27, 24, 0.2);
-  --border-strong: rgba(28, 27, 24, 0.45);
-  --ink: #1c1b18;
-  --muted: #666158;
-  --accent: #ff4d00;
-  --accent-ink: #ffffff;
-  --active-bg: rgba(255, 77, 0, 0.12);
-  --xray-fg: #2563eb;
-  --tag-bg: rgba(28, 27, 24, 0.07);
-  --code-bg: #ebe7de;
-  --dialog-bg: #f4f1eb;
-  --radius-ui: 6px;
-  --radius-card: 8px;
-}
-
 * {
   box-sizing: border-box;
 }
@@ -166,46 +126,6 @@ button {
   font-size: 11px;
   font-weight: 600;
   color: var(--accent);
-}
-
-.style-tabs {
-  display: inline-flex;
-  align-items: center;
-  padding: 3px;
-  gap: 2px;
-  border-radius: var(--radius-ui);
-  background: var(--panel);
-  border: 1px solid var(--border);
-}
-
-.style-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 9px;
-  border-radius: var(--radius-ui);
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--muted);
-  font-size: 11.5px;
-  font-weight: 600;
-  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
-}
-
-.style-tab:hover {
-  color: var(--ink);
-  background: var(--tag-bg);
-}
-
-.style-tab.is-selected {
-  background: var(--accent);
-  color: var(--accent-ink);
-}
-
-.tab-key {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 10px;
-  opacity: 0.75;
 }
 
 .repo-form {

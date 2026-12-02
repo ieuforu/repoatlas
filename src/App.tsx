@@ -4,7 +4,7 @@ import { formatBytes } from './data/languages';
 import { PRESET_DATASETS } from './data/presets';
 import type { FileRect, PerfStats, RepoDataset } from './data/types';
 import { AtlasRenderer } from './engine/renderer';
-import { getLanguageColor, STYLE_OPTIONS, type VisualStyle } from './engine/themes';
+import { getDieLanguageColor } from './engine/themes';
 import { type AtlasLayout, buildAtlasLayout } from './engine/treemap';
 
 const DEFAULT_PERF: PerfStats = {
@@ -30,7 +30,6 @@ export function App() {
   const [loadingRepo, setLoadingRepo] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
-  const [style, setStyle] = useState<VisualStyle>('die');
   const [xray, setXray] = useState(false);
   const [zenMode, setZenMode] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -95,10 +94,6 @@ export function App() {
   }, [layout]);
 
   useEffect(() => {
-    rendererRef.current?.setStyle(style);
-  }, [style]);
-
-  useEffect(() => {
     rendererRef.current?.setXRay(xray);
   }, [xray]);
 
@@ -154,12 +149,6 @@ export function App() {
       if (e.key === '/') {
         e.preventDefault();
         searchInputRef.current?.focus();
-      } else if (e.key === '1') {
-        setStyle('die');
-      } else if (e.key === '2') {
-        setStyle('blueprint');
-      } else if (e.key === '3') {
-        setStyle('city');
       } else if (e.key.toLowerCase() === 'q') {
         setXray((v) => !v);
       } else if (e.key === '0') {
@@ -226,7 +215,7 @@ export function App() {
   const hasFilter = searchQuery.trim().length > 0 || languageFilter !== null;
 
   return (
-    <main className="atlas-shell" data-theme={style}>
+    <main className="atlas-shell">
       <canvas
         ref={canvasRef}
         className="atlas-canvas"
@@ -248,23 +237,6 @@ export function App() {
                   <span className="repo-badge">
                     {dataset.owner}/{dataset.repo}
                   </span>
-                </div>
-
-                <div className="style-tabs" role="tablist" aria-label="Visual style">
-                  {STYLE_OPTIONS.map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={style === opt.id}
-                      className={`style-tab ${style === opt.id ? 'is-selected' : ''}`}
-                      onClick={() => setStyle(opt.id)}
-                      title={`Switch to ${opt.label} (${opt.keyHint})`}
-                    >
-                      <span className="tab-key">{opt.keyHint}</span>
-                      <span>{opt.label}</span>
-                    </button>
-                  ))}
                 </div>
 
                 <form className="repo-form" onSubmit={(e) => void handleLoadGitHub(e)}>
@@ -369,7 +341,7 @@ export function App() {
                     >
                       <span
                         className="lang-swatch"
-                        style={{ backgroundColor: getLanguageColor(lang.language, style) }}
+                        style={{ backgroundColor: getDieLanguageColor(lang.language) }}
                         aria-hidden="true"
                       />
                       <span>{lang.language}</span>
@@ -435,7 +407,7 @@ export function App() {
                 <div className="inspector-title">
                   <span
                     className="lang-swatch"
-                    style={{ backgroundColor: getLanguageColor(selectedFile.language, style) }}
+                    style={{ backgroundColor: getDieLanguageColor(selectedFile.language) }}
                     aria-hidden="true"
                   />
                   <strong>{selectedFile.name}</strong>
@@ -538,7 +510,6 @@ export function App() {
           />
 
           <div className="shortcut-grid">
-            <div><kbd>1 / 2 / 3</kbd> Switch visual style</div>
             <div><kbd>Drag</kbd> Pan atlas (or drag minimap)</div>
             <div><kbd>Scroll / Pinch</kbd> Zoom to cursor</div>
             <div><kbd>Double-click</kbd> Fly into directory</div>
