@@ -38,6 +38,26 @@ export function parseRepoInput(raw: string): ParsedRepoTarget | null {
   return { owner, repo, branch };
 }
 
+export function parseRepoQueryParam(search: string): ParsedRepoTarget | null {
+  const params = new URLSearchParams(search);
+  const raw = params.get('repo');
+  if (!raw) return null;
+  return parseRepoInput(raw);
+}
+
+export function buildShareableRepoUrl(
+  currentHref: string,
+  target: Pick<RepoDataset, 'source' | 'owner' | 'repo'>,
+): string {
+  const url = new URL(currentHref);
+  if (target.source === 'github') {
+    url.searchParams.set('repo', `${target.owner}/${target.repo}`);
+  } else {
+    url.searchParams.delete('repo');
+  }
+  return url.toString();
+}
+
 interface GitHubRepoResponse {
   default_branch: string;
   description: string | null;
@@ -70,11 +90,13 @@ export async function fetchGitHubRepo(
   repo: string,
   branchOverride?: string,
   token?: string,
+  signal?: AbortSignal,
 ): Promise<RepoDataset> {
   const headers = buildHeaders(token);
 
   const metaRes = await fetch(`https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`, {
     headers,
+    signal,
   });
 
   if (metaRes.status === 404) {
@@ -94,7 +116,7 @@ export async function fetchGitHubRepo(
 
   const treeRes = await fetch(
     `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/trees/${encodeURIComponent(branch)}?recursive=1`,
-    { headers },
+    { headers, signal },
   );
 
   if (treeRes.status === 403 || treeRes.status === 429) {

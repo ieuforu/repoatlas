@@ -10,7 +10,7 @@
 - **Any Public GitHub Repo**: Paste `owner/repo` or a GitHub URL to map its entire file tree into directory blocks colored by language and scaled by byte weight.
 - **Zero-Allocation QuadTree + Hybrid LOD**: Combines an offscreen overview cache with live `QuadTree.queryRange` culling so massive 25,000-file repositories pan and zoom smoothly with sub-millisecond query times.
 - **Semantic Zoom & Inspector**: Zooming in reveals crisp filenames and file sizes; clicking any tile opens path, language, size, GitHub link, and on-demand source preview.
-- **Interactive Minimap & Instant Presets**: Drag inside the bottom-right minimap to navigate, filter paths with `/`, press `H` for clean `Record View`, or test offline presets (`5k Monorepo`, `25k Stress`, `ieuforu/simulator-re`, `ieuforu/deskclub`).
+- **Interactive Minimap, Shareable URLs & PNG Export**: Drag inside the bottom-right minimap to navigate, filter paths with `/`, press `H` for clean `Record View`, press `S` to export a high-res PNG die shot, share direct links via `?repo=owner/repo`, or test offline presets (`5k Monorepo`, `25k Stress`, `ieuforu/simulator-re`, `ieuforu/deskclub`).
 
 ## Architecture
 
@@ -52,6 +52,7 @@ pnpm preview
 | `0` | Fit entire repository |
 | `/` | Focus path search filter |
 | `H` | Toggle clean Record View (hides HUD overlays) |
+| `S` | Save high-res PNG die shot |
 
 ## Measuring Performance
 

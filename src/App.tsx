@@ -1,5 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { fetchGitHubRepo, fetchRawFilePreview, parseRepoInput } from './data/github';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  buildShareableRepoUrl,
+  fetchGitHubRepo,
+  fetchRawFilePreview,
+  parseRepoInput,
+  parseRepoQueryParam,
+} from './data/github';
 import { formatBytes } from './data/languages';
 import { PRESET_DATASETS } from './data/presets';
 import type { FileRect, PerfStats, RepoDataset } from './data/types';
@@ -18,17 +24,29 @@ const DEFAULT_PERF: PerfStats = {
   quadNodesVisited: 0,
 };
 
+const DEFAULT_TITLE = 'RepoAtlas — 120fps Infinite Canvas GitHub Repository Explorer';
+
 export function App() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rendererRef = useRef<AtlasRenderer | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+  const lastCopyAnnouncementRef = useRef('');
+  const pendingInitialRepoRef = useRef<boolean>(parseRepoQueryParam(window.location.search) !== null);
+  const loadAbortRef = useRef<AbortController | null>(null);
 
   const [dataset, setDataset] = useState<RepoDataset>(PRESET_DATASETS[0]);
-  const [repoInput, setRepoInput] = useState('facebook/react');
+  const [repoInput, setRepoInput] = useState(() => {
+    const initial = parseRepoQueryParam(window.location.search);
+    return initial ? `${initial.owner}/${initial.repo}` : 'facebook/react';
+  });
   const [token, setToken] = useState('');
   const [loadingRepo, setLoadingRepo] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [exportingPng, setExportingPng] = useState(false);
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const [copyMessage, setCopyMessage] = useState('');
 
   const [xray, setXray] = useState(false);
   const [zenMode, setZenMode] = useState(false);
@@ -134,7 +152,118 @@ export function App() {
     };
   }, []);
 
-  // Keyboard shortcuts: Q (QuadTree X-Ray), 0 (Fit All), H (Record View), / (Focus Search)
+  useEffect(() => {
+    const initialTarget = parseRepoQueryParam(window.location.search);
+    if (!initialTarget) return;
+
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
+    setLoadingRepo(true);
+    setLoadError(null);
+
+    void fetchGitHubRepo(initialTarget.owner, initialTarget.repo, initialTarget.branch, undefined, controller.signal)
+      .then((loaded) => {
+        if (controller.signal.aborted) return;
+        if (loaded.files.length === 0) {
+          setLoadError(`Repository "${initialTarget.owner}/${initialTarget.repo}" has no blob files.`);
+        } else {
+          setDataset(loaded);
+        }
+      })
+      .catch((err: unknown) => {
+        if (controller.signal.aborted) return;
+        setLoadError(err instanceof Error ? err.message : 'Failed to load repository.');
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          pendingInitialRepoRef.current = false;
+          setLoadingRepo(false);
+        }
+      });
+
+    return () => {
+      controller.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (pendingInitialRepoRef.current && dataset.source !== 'github') return;
+    document.title =
+      dataset.source === 'github' ? `${dataset.owner}/${dataset.repo} — RepoAtlas` : DEFAULT_TITLE;
+    const nextUrl = buildShareableRepoUrl(window.location.href, dataset);
+    if (nextUrl !== window.location.href) {
+      window.history.replaceState(null, '', nextUrl);
+    }
+  }, [dataset]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleSavePng = useCallback(async () => {
+    const renderer = rendererRef.current;
+    if (!renderer || exportingPng) return;
+    setExportingPng(true);
+    try {
+      const slug = `${dataset.owner}/${dataset.repo}`;
+      const blob = await renderer.exportDieShotPng({
+        repoSlug: slug,
+        fileCount: layout.files.length,
+        languages: layout.languages,
+        footer: 'atlas.selena.ink',
+      });
+      if (!blob) return;
+      const url = URL.createObjectURL(blob);
+      const safeName = `${dataset.owner}-${dataset.repo}`.replace(/[^A-Za-z0-9_.-]+/g, '-');
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `repoatlas-${safeName}.png`;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } finally {
+      setExportingPng(false);
+    }
+  }, [dataset.owner, dataset.repo, exportingPng, layout.files.length, layout.languages]);
+
+  const handleCopyLink = useCallback(async () => {
+    const shareUrl = buildShareableRepoUrl(window.location.href, dataset);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+
+    let ok = false;
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      ok = true;
+    } catch {
+      ok = false;
+    }
+
+    let nextMsg = ok ? 'Copied' : 'Copy failed';
+    if (nextMsg === lastCopyAnnouncementRef.current) {
+      nextMsg += '\u00A0';
+    }
+    lastCopyAnnouncementRef.current = nextMsg;
+
+    setCopyState(ok ? 'copied' : 'failed');
+    setCopyMessage('');
+    requestAnimationFrame(() => setCopyMessage(nextMsg));
+
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopyState('idle');
+      setCopyMessage('');
+      copyTimerRef.current = null;
+    }, 2000);
+  }, [dataset]);
+
+  // Keyboard shortcuts: Q (QuadTree X-Ray), 0 (Fit All), H (Record View), S (Save PNG), / (Focus Search)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (dialogRef.current?.open) return;
@@ -155,11 +284,14 @@ export function App() {
         rendererRef.current?.fitAll();
       } else if (e.key.toLowerCase() === 'h') {
         setZenMode((v) => !v);
+      } else if (e.key.toLowerCase() === 's' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        void handleSavePng();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [handleSavePng]);
 
   const handleLoadGitHub = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -169,19 +301,28 @@ export function App() {
       return;
     }
 
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
+    pendingInitialRepoRef.current = false;
+
     setLoadingRepo(true);
     setLoadError(null);
     try {
-      const loaded = await fetchGitHubRepo(parsed.owner, parsed.repo, parsed.branch, token);
+      const loaded = await fetchGitHubRepo(parsed.owner, parsed.repo, parsed.branch, token, controller.signal);
+      if (controller.signal.aborted) return;
       if (loaded.files.length === 0) {
         setLoadError(`Repository "${parsed.owner}/${parsed.repo}" has no blob files.`);
       } else {
         setDataset(loaded);
       }
     } catch (err) {
+      if (controller.signal.aborted) return;
       setLoadError(err instanceof Error ? err.message : 'Failed to load repository.');
     } finally {
-      setLoadingRepo(false);
+      if (!controller.signal.aborted) {
+        setLoadingRepo(false);
+      }
     }
   };
 
@@ -260,6 +401,9 @@ export function App() {
                       type="button"
                       className={`btn-chip ${dataset.id === preset.id ? 'is-active' : ''}`}
                       onClick={() => {
+                        loadAbortRef.current?.abort();
+                        pendingInitialRepoRef.current = false;
+                        setLoadingRepo(false);
                         setLoadError(null);
                         setDataset(preset);
                       }}
@@ -288,6 +432,33 @@ export function App() {
                 >
                   Fit (0)
                 </button>
+                <button
+                  type="button"
+                  className="btn-chip"
+                  onClick={() => void handleSavePng()}
+                  disabled={exportingPng}
+                  title="Export high-res PNG die shot (S)"
+                >
+                  {exportingPng ? 'Saving…' : 'Save PNG'}
+                </button>
+                <span className="copy-wrap">
+                  <button
+                    type="button"
+                    className="btn-chip copy-btn"
+                    data-copied={copyState === 'copied' ? '' : undefined}
+                    data-failed={copyState === 'failed' ? '' : undefined}
+                    onClick={() => void handleCopyLink()}
+                    title="Copy shareable link to current repository"
+                  >
+                    Copy Link
+                  </button>
+                  <span
+                    className={`copy-tip ${copyState !== 'idle' ? 'is-visible' : ''} ${copyState === 'failed' ? 'is-failed' : ''}`}
+                    role="status"
+                  >
+                    {copyMessage}
+                  </span>
+                </span>
                 <button
                   type="button"
                   className="btn-chip"
@@ -525,6 +696,7 @@ export function App() {
             <div><kbd>0</kbd> Fit whole repository</div>
             <div><kbd>/</kbd> Search file paths</div>
             <div><kbd>H</kbd> Record View (hide HUD)</div>
+            <div><kbd>S</kbd> Save high-res PNG die shot</div>
           </div>
 
           <form method="dialog" className="dialog-footer">

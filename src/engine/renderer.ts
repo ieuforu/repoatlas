@@ -160,6 +160,107 @@ export class AtlasRenderer {
     this.selectedFileId = id;
   }
 
+  async exportDieShotPng(meta: {
+    repoSlug: string;
+    fileCount: number;
+    languages: Array<{ language: string; count: number }>;
+    footer?: string;
+  }): Promise<Blob | null> {
+    if (!this.layout) return null;
+    if (!this.atlasCache) {
+      this.buildAtlasCache();
+    }
+    if (!this.atlasCache) return null;
+
+    const outW = 2400;
+    const outH = 1560;
+    const padX = 72;
+    const topPad = 56;
+    const footerH = 88;
+    const availW = outW - padX * 2;
+    const availH = outH - topPad - footerH - 24;
+
+    const off = document.createElement('canvas');
+    off.width = outW;
+    off.height = outH;
+    const octx = off.getContext('2d', { alpha: false });
+    if (!octx) return null;
+
+    octx.fillStyle = DIE_PALETTE.backdrop;
+    octx.fillRect(0, 0, outW, outH);
+
+    // Subtle wafer dots
+    octx.fillStyle = DIE_PALETTE.gridDot;
+    for (let x = 24; x < outW; x += 48) {
+      for (let y = 24; y < outH; y += 48) {
+        octx.fillRect(x, y, 2, 2);
+      }
+    }
+
+    const b = this.layout.bounds;
+    const fitScale = Math.min(availW / b.w, availH / b.h);
+    const drawW = Math.round(b.w * fitScale);
+    const drawH = Math.round(b.h * fitScale);
+    const drawX = Math.round((outW - drawW) / 2);
+    const drawY = Math.round(topPad + (availH - drawH) / 2);
+
+    octx.drawImage(this.atlasCache, drawX, drawY, drawW, drawH);
+
+    if (this.xray) {
+      octx.save();
+      octx.translate(drawX - b.x * fitScale, drawY - b.y * fitScale);
+      octx.scale(fitScale, fitScale);
+      this.layout.quadTree.drawDebug(octx, b, fitScale, DIE_PALETTE.xrayRgb);
+      octx.restore();
+    }
+
+    // Silkscreen footer strip
+    const barY = outH - footerH;
+    octx.strokeStyle = 'rgba(212, 163, 89, 0.28)';
+    octx.lineWidth = 1.5;
+    octx.beginPath();
+    octx.moveTo(padX, barY);
+    octx.lineTo(outW - padX, barY);
+    octx.stroke();
+
+    const midY = barY + footerH * 0.52;
+    octx.fillStyle = '#d4a359';
+    octx.fillRect(padX, midY - 6, 12, 12);
+
+    octx.textBaseline = 'middle';
+    octx.font = '700 22px ui-monospace, SFMono-Regular, Menlo, monospace';
+    octx.fillStyle = '#f3efe6';
+    const heading = `DIE // ${meta.repoSlug}`;
+    octx.fillText(heading, padX + 24, midY);
+
+    let cursorX = padX + 24 + Math.ceil(octx.measureText(heading).width) + 28;
+    octx.font = '500 18px ui-monospace, SFMono-Regular, Menlo, monospace';
+    octx.fillStyle = '#9ca3af';
+    const filesText = `${meta.fileCount.toLocaleString()} FILES`;
+    octx.fillText(filesText, cursorX, midY);
+    cursorX += Math.ceil(octx.measureText(filesText).width) + 32;
+
+    for (const lang of meta.languages.slice(0, 4)) {
+      if (cursorX > outW - padX - 420) break;
+      octx.fillStyle = getDieLanguageColor(lang.language);
+      octx.fillRect(cursorX, midY - 5, 10, 10);
+      cursorX += 18;
+      octx.fillStyle = '#cbd5e1';
+      octx.fillText(lang.language, cursorX, midY);
+      cursorX += Math.ceil(octx.measureText(lang.language).width) + 22;
+    }
+
+    const watermark = meta.footer ?? 'atlas.selena.ink';
+    octx.font = '600 20px ui-monospace, SFMono-Regular, Menlo, monospace';
+    octx.fillStyle = '#d4a359';
+    const wmW = Math.ceil(octx.measureText(watermark).width);
+    octx.fillText(watermark, outW - padX - wmW, midY);
+
+    return new Promise<Blob | null>((resolve) => {
+      off.toBlob((blob) => resolve(blob), 'image/png');
+    });
+  }
+
   fitAll(instant = false) {
     if (!this.layout) return;
     const target = computeFitViewport(this.layout.bounds, this.screenW, this.screenH);
