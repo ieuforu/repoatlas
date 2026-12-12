@@ -6,6 +6,10 @@ export interface ParsedRepoTarget {
   branch?: string;
 }
 
+function hasDotSegment(value: string): boolean {
+  return value.split('/').some((seg) => seg === '.' || seg === '..');
+}
+
 export function encodePathSegments(value: string): string {
   return value
     .split('/')
@@ -19,10 +23,18 @@ export function parseRepoInput(raw: string): ParsedRepoTarget | null {
 
   let pathPart = cleaned;
   let isUrl = false;
-  if (cleaned.startsWith('http://') || cleaned.startsWith('https://')) {
+  const urlCandidate =
+    cleaned.startsWith('http://') || cleaned.startsWith('https://')
+      ? cleaned
+      : /^(?:www\.)?github\.com(?:\/|$)/i.test(cleaned)
+        ? `https://${cleaned}`
+        : null;
+
+  if (urlCandidate !== null) {
     try {
-      const url = new URL(cleaned);
-      if (url.hostname.toLowerCase() !== 'github.com') return null;
+      const url = new URL(urlCandidate);
+      const host = url.hostname.toLowerCase();
+      if (host !== 'github.com' && host !== 'www.github.com') return null;
       pathPart = url.pathname.replace(/^\/+/, '');
       isUrl = true;
     } catch {
@@ -35,24 +47,34 @@ export function parseRepoInput(raw: string): ParsedRepoTarget | null {
 
   const owner = segments[0];
   const repo = segments[1].replace(/\.git$/i, '');
-  if (!/^[A-Za-z0-9_.-]+$/.test(owner) || !/^[A-Za-z0-9_.-]+$/.test(repo)) {
+  if (
+    owner === '.' ||
+    owner === '..' ||
+    repo === '.' ||
+    repo === '..' ||
+    !/^[A-Za-z0-9_.-]+$/.test(owner) ||
+    !/^[A-Za-z0-9_.-]+$/.test(repo)
+  ) {
     return null;
   }
 
   let branch: string | undefined;
   if (segments[2] === 'tree' && segments[3]) {
     const rawBranchSegments = segments.slice(3);
-    branch = isUrl
-      ? rawBranchSegments
-          .map((seg) => {
-            try {
-              return decodeURIComponent(seg);
-            } catch {
-              return seg;
-            }
-          })
-          .join('/')
-      : rawBranchSegments.join('/');
+    const decodedBranchSegments = isUrl
+      ? rawBranchSegments.map((seg) => {
+          try {
+            return decodeURIComponent(seg);
+          } catch {
+            return seg;
+          }
+        })
+      : rawBranchSegments;
+    const candidateBranch = decodedBranchSegments.join('/');
+    if (!candidateBranch || hasDotSegment(candidateBranch)) {
+      return null;
+    }
+    branch = candidateBranch;
   }
 
   return { owner, repo, branch };
@@ -121,6 +143,9 @@ export async function fetchGitHubRepo(
   token?: string,
   signal?: AbortSignal,
 ): Promise<RepoDataset> {
+  if (!owner || !repo || hasDotSegment(owner) || hasDotSegment(repo)) {
+    throw new Error('Invalid repository owner or name.');
+  }
   const headers = buildHeaders(token);
 
   const metaRes = await fetch(`https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`, {
@@ -143,6 +168,9 @@ export async function fetchGitHubRepo(
   const meta = (await metaRes.json()) as GitHubRepoResponse;
   const defaultBranch = meta.default_branch || 'main';
   const branch = branchOverride || defaultBranch;
+  if (!branch || hasDotSegment(branch)) {
+    throw new Error(`Invalid branch name "${branch}".`);
+  }
 
   const treeRes = await fetch(
     `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/trees/${encodePathSegments(branch)}?recursive=1`,
@@ -161,10 +189,10 @@ export async function fetchGitHubRepo(
   const treeData = (await treeRes.json()) as GitHubTreeResponse;
   const files: RawRepoFile[] = [];
   for (const item of treeData.tree) {
-    if (item.type !== 'blob') continue;
+    if (item.type !== 'blob' || !item.path || hasDotSegment(item.path)) continue;
     files.push({
       path: item.path,
-      size: typeof item.size === 'number' && item.size > 0 ? item.size : 256,
+      size: typeof item.size === 'number' && Number.isFinite(item.size) && item.size >= 0 ? item.size : 0,
     });
   }
 
@@ -198,6 +226,9 @@ export async function fetchRawFilePreview(
 ): Promise<string> {
   if (signal?.aborted) {
     throw makeAbortError(signal);
+  }
+  if (!owner || !repo || hasDotSegment(owner) || hasDotSegment(repo) || !filePath || hasDotSegment(filePath)) {
+    throw new Error('Invalid repository or file path.');
   }
 
   const headers: Record<string, string> = {
