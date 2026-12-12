@@ -65,20 +65,39 @@ export class QuadTree<T extends SpatialItem> {
 
   private subdivide() {
     const { x, y, w, h } = this.bounds;
-    const hw = w * 0.5;
-    const hh = h * 0.5;
+    const midX = x + w * 0.5;
+    const midY = y + h * 0.5;
+    const leftW = midX - x;
+    const rightW = x + w - midX;
+    const topH = midY - y;
+    const bottomH = y + h - midY;
     const nextDepth = this.depth + 1;
     this.children = [
-      new QuadTree<T>({ x, y, w: hw, h: hh }, this.capacity, this.maxDepth, nextDepth),
-      new QuadTree<T>({ x: x + hw, y, w: hw, h: hh }, this.capacity, this.maxDepth, nextDepth),
-      new QuadTree<T>({ x, y: y + hh, w: hw, h: hh }, this.capacity, this.maxDepth, nextDepth),
-      new QuadTree<T>({ x: x + hw, y: y + hh, w: hw, h: hh }, this.capacity, this.maxDepth, nextDepth),
+      new QuadTree<T>({ x, y, w: leftW, h: topH }, this.capacity, this.maxDepth, nextDepth),
+      new QuadTree<T>({ x: midX, y, w: rightW, h: topH }, this.capacity, this.maxDepth, nextDepth),
+      new QuadTree<T>({ x, y: midY, w: leftW, h: bottomH }, this.capacity, this.maxDepth, nextDepth),
+      new QuadTree<T>({ x: midX, y: midY, w: rightW, h: bottomH }, this.capacity, this.maxDepth, nextDepth),
     ];
+  }
+
+  private clearQueryStamps() {
+    for (let i = 0; i < this.items.length; i++) {
+      this.items[i]._lastQueryId = 0;
+    }
+    if (this.children) {
+      for (let i = 0; i < 4; i++) {
+        this.children[i].clearQueryStamps();
+      }
+    }
   }
 
   // Zero-allocation range query: caller reuses `out` array across frames.
   queryRange(range: Rect, out: T[]): number {
     out.length = 0;
+    if (QuadTree.globalQueryId >= Number.MAX_SAFE_INTEGER) {
+      this.clearQueryStamps();
+      QuadTree.globalQueryId = 0;
+    }
     QuadTree.globalQueryId += 1;
     const qid = QuadTree.globalQueryId;
     return this.queryInternal(range, out, qid);
