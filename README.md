@@ -6,6 +6,8 @@
 
 **Live demo:** [https://atlas.selena.ink](https://atlas.selena.ink)
 
+![RepoAtlas silicon die-shot preview](public/og.png)
+
 ## Features
 
 - **Silicon Die Shot Aesthetic**: Photolithography metallic palette, perimeter pin-ticks, `BLK-01` silkscreen district headers, and laser-gold QuadTree X-Ray overlay (`Q`).
