@@ -27,6 +27,29 @@ const DEFAULT_PERF: PerfStats = {
 
 const DEFAULT_TITLE = 'RepoAtlas — 120fps Infinite Canvas GitHub Repository Explorer';
 
+export type AtlasShortcutAction = 'blur' | 'search' | 'xray' | 'fit' | 'zen' | 'save';
+
+export function resolveAtlasShortcut(
+  e: Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'altKey' | 'isComposing' | 'defaultPrevented'>,
+  target: { tagName?: string; isContentEditable?: boolean } | null,
+  dialogOpen: boolean,
+): AtlasShortcutAction | null {
+  if (dialogOpen || e.defaultPrevented || e.isComposing) return null;
+  const tag = target?.tagName?.toUpperCase();
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
+    return e.key === 'Escape' ? 'blur' : null;
+  }
+  if (e.metaKey || e.ctrlKey || e.altKey) return null;
+
+  const lower = e.key.toLowerCase();
+  if (e.key === '/') return 'search';
+  if (lower === 'q') return 'xray';
+  if (e.key === '0') return 'fit';
+  if (lower === 'h') return 'zen';
+  if (lower === 's') return 'save';
+  return null;
+}
+
 export function App() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rendererRef = useRef<AtlasRenderer | null>(null);
@@ -59,6 +82,7 @@ export function App() {
   const [zenMode, setZenMode] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const deferredSearchQuery = useDeferredValue(searchQuery);
+  const activeSearchQuery = searchQuery.trim() ? deferredSearchQuery : '';
   const [languageFilter, setLanguageFilter] = useState<string | null>(null);
 
   const [selectedFile, setSelectedFile] = useState<FileRect | null>(null);
@@ -74,14 +98,14 @@ export function App() {
 
   const matchingFiles = useMemo(() => {
     if (!layout) return [];
-    const q = deferredSearchQuery.trim().toLowerCase();
+    const q = activeSearchQuery.trim().toLowerCase();
     if (!q && !languageFilter) return layout.files;
     return layout.files.filter((f) => {
       if (languageFilter && f.language !== languageFilter) return false;
       if (q && !f.lowerPath.includes(q)) return false;
       return true;
     });
-  }, [layout, deferredSearchQuery, languageFilter]);
+  }, [layout, activeSearchQuery, languageFilter]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -126,6 +150,7 @@ export function App() {
     setPreviewError(null);
     setLanguageFilter(null);
     setSearchQuery('');
+    rendererRef.current?.setFilters('', null);
     rendererRef.current?.setLayout(layout);
   }, [layout]);
 
@@ -134,8 +159,8 @@ export function App() {
   }, [xray]);
 
   useEffect(() => {
-    rendererRef.current?.setFilters(deferredSearchQuery, languageFilter);
-  }, [deferredSearchQuery, languageFilter]);
+    rendererRef.current?.setFilters(activeSearchQuery, languageFilter);
+  }, [activeSearchQuery, languageFilter]);
 
   useEffect(() => {
     rendererRef.current?.setMinimapVisible(!zenMode);
@@ -294,25 +319,24 @@ export function App() {
   // Keyboard shortcuts: Q (QuadTree X-Ray), 0 (Fit All), H (Record View), S (Save PNG), / (Focus Search)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (dialogRef.current?.open) return;
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA') {
-        if (e.key === 'Escape') {
-          (e.target as HTMLElement).blur();
-        }
-        return;
-      }
+      const target = e.target as HTMLElement | null;
+      const action = resolveAtlasShortcut(e, target, Boolean(dialogRef.current?.open));
+      if (!action) return;
 
-      if (e.key === '/') {
-        e.preventDefault();
-        searchInputRef.current?.focus();
-      } else if (e.key.toLowerCase() === 'q') {
+      if (action === 'blur') {
+        target?.blur();
+      } else if (action === 'search') {
+        if (searchInputRef.current) {
+          e.preventDefault();
+          searchInputRef.current.focus();
+        }
+      } else if (action === 'xray') {
         setXray((v) => !v);
-      } else if (e.key === '0') {
+      } else if (action === 'fit') {
         rendererRef.current?.fitAll();
-      } else if (e.key.toLowerCase() === 'h') {
+      } else if (action === 'zen') {
         setZenMode((v) => !v);
-      } else if (e.key.toLowerCase() === 's' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      } else if (action === 'save') {
         e.preventDefault();
         void handleSavePng();
       }
@@ -341,12 +365,14 @@ export function App() {
       if (controller.signal.aborted) return;
       if (loaded.files.length === 0) {
         setLoadError(`Repository "${parsed.owner}/${parsed.repo}" has no blob files.`);
+        setDataset((prev) => prev ?? PRESET_DATASETS[0]);
       } else {
         setDataset(loaded);
       }
     } catch (err) {
       if (controller.signal.aborted) return;
       setLoadError(err instanceof Error ? err.message : 'Failed to load repository.');
+      setDataset((prev) => prev ?? PRESET_DATASETS[0]);
     } finally {
       if (!controller.signal.aborted) {
         setLoadingRepo(false);
@@ -393,10 +419,10 @@ export function App() {
     'preset:deskclub': 'deskclub',
   };
 
-  const hasFilter = deferredSearchQuery.trim().length > 0 || languageFilter !== null;
+  const hasFilter = activeSearchQuery.trim().length > 0 || languageFilter !== null;
   const badgeLabel = dataset
     ? `${dataset.owner}/${dataset.repo}`
-    : initialRepoTarget
+    : loadingRepo && initialRepoTarget
       ? `${initialRepoTarget.owner}/${initialRepoTarget.repo}`
       : 'loading';
 
