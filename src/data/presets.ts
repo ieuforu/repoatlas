@@ -72,14 +72,7 @@ const SYNTHETIC_ZONES: ZoneSpec[] = [
   },
 ];
 
-function generateSyntheticRepo(
-  id: string,
-  owner: string,
-  repo: string,
-  description: string,
-  targetCount: number,
-  seed: number,
-): RepoDataset {
+function generateSyntheticFiles(targetCount: number, seed: number): RawRepoFile[] {
   const rng = makeRng(seed);
   const files: RawRepoFile[] = [
     { path: 'README.md', size: 8420 },
@@ -109,6 +102,18 @@ function generateSyntheticRepo(
     });
   }
 
+  return files;
+}
+
+function createLazySyntheticRepo(
+  id: string,
+  owner: string,
+  repo: string,
+  description: string,
+  targetCount: number,
+  seed: number,
+): RepoDataset {
+  let cachedFiles: RawRepoFile[] | null = null;
   return {
     id,
     owner,
@@ -116,7 +121,12 @@ function generateSyntheticRepo(
     branch: 'main',
     description,
     source: 'preset',
-    files,
+    get files(): RawRepoFile[] {
+      if (!cachedFiles) {
+        cachedFiles = generateSyntheticFiles(targetCount, seed);
+      }
+      return cachedFiles;
+    },
   };
 }
 
@@ -220,7 +230,7 @@ const DESKCLUB_FILES: RawRepoFile[] = [
 ];
 
 export const PRESET_DATASETS: RepoDataset[] = [
-  generateSyntheticRepo(
+  createLazySyntheticRepo(
     'preset:monorepo-5k',
     'atlas',
     'monorepo-5k',
@@ -228,7 +238,7 @@ export const PRESET_DATASETS: RepoDataset[] = [
     5000,
     1337,
   ),
-  generateSyntheticRepo(
+  createLazySyntheticRepo(
     'preset:megarepo-25k',
     'atlas',
     'megarepo-25k',

@@ -8,6 +8,7 @@ export interface RepoDataset {
   owner: string;
   repo: string;
   branch: string;
+  defaultBranch?: string;
   description?: string;
   source: 'preset' | 'github';
   truncated?: boolean;
@@ -24,6 +25,7 @@ export interface Rect {
 export interface FileRect extends Rect {
   id: number;
   path: string;
+  lowerPath: string;
   name: string;
   dirPath: string;
   size: number;
@@ -37,6 +39,8 @@ export interface DirRect extends Rect {
   path: string;
   name: string;
   depth: number;
+  blockIndex?: number;
+  dominantLanguage: string;
   headerH: number;
   fileCount: number;
   totalBytes: number;

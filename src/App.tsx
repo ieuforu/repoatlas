@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   buildShareableRepoUrl,
+  encodePathSegments,
   fetchGitHubRepo,
   fetchRawFilePreview,
   parseRepoInput,
@@ -33,16 +34,22 @@ export function App() {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const copyTimerRef = useRef<number | null>(null);
   const lastCopyAnnouncementRef = useRef('');
-  const pendingInitialRepoRef = useRef<boolean>(parseRepoQueryParam(window.location.search) !== null);
+  const initialRepoTarget = useMemo(() => parseRepoQueryParam(window.location.search), []);
+  const pendingInitialRepoRef = useRef<boolean>(initialRepoTarget !== null);
   const loadAbortRef = useRef<AbortController | null>(null);
+  const previewAbortRef = useRef<AbortController | null>(null);
 
-  const [dataset, setDataset] = useState<RepoDataset>(PRESET_DATASETS[0]);
+  const [dataset, setDataset] = useState<RepoDataset | null>(() =>
+    initialRepoTarget ? null : PRESET_DATASETS[0],
+  );
   const [repoInput, setRepoInput] = useState(() => {
-    const initial = parseRepoQueryParam(window.location.search);
-    return initial ? `${initial.owner}/${initial.repo}` : 'facebook/react';
+    if (!initialRepoTarget) return 'facebook/react';
+    return initialRepoTarget.branch
+      ? `${initialRepoTarget.owner}/${initialRepoTarget.repo}/tree/${initialRepoTarget.branch}`
+      : `${initialRepoTarget.owner}/${initialRepoTarget.repo}`;
   });
   const [token, setToken] = useState('');
-  const [loadingRepo, setLoadingRepo] = useState(false);
+  const [loadingRepo, setLoadingRepo] = useState<boolean>(initialRepoTarget !== null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [exportingPng, setExportingPng] = useState(false);
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
@@ -51,6 +58,7 @@ export function App() {
   const [xray, setXray] = useState(false);
   const [zenMode, setZenMode] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const deferredSearchQuery = useDeferredValue(searchQuery);
   const [languageFilter, setLanguageFilter] = useState<string | null>(null);
 
   const [selectedFile, setSelectedFile] = useState<FileRect | null>(null);
@@ -59,24 +67,31 @@ export function App() {
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [perf, setPerf] = useState<PerfStats>(DEFAULT_PERF);
 
-  const layout: AtlasLayout = useMemo(() => buildAtlasLayout(dataset, 4800, 3000), [dataset]);
+  const layout: AtlasLayout | null = useMemo(
+    () => (dataset ? buildAtlasLayout(dataset, 4800, 3000) : null),
+    [dataset],
+  );
 
   const matchingFiles = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    if (!layout) return [];
+    const q = deferredSearchQuery.trim().toLowerCase();
     if (!q && !languageFilter) return layout.files;
     return layout.files.filter((f) => {
       if (languageFilter && f.language !== languageFilter) return false;
-      if (q && !f.path.toLowerCase().includes(q)) return false;
+      if (q && !f.lowerPath.includes(q)) return false;
       return true;
     });
-  }, [layout.files, searchQuery, languageFilter]);
+  }, [layout, deferredSearchQuery, languageFilter]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const renderer = new AtlasRenderer(canvas, {
       onSelectFile: (file) => {
+        previewAbortRef.current?.abort();
+        previewAbortRef.current = null;
         setSelectedFile(file);
+        setPreviewLoading(false);
         setPreviewText(null);
         setPreviewError(null);
       },
@@ -103,7 +118,10 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    previewAbortRef.current?.abort();
+    previewAbortRef.current = null;
     setSelectedFile(null);
+    setPreviewLoading(false);
     setPreviewText(null);
     setPreviewError(null);
     setLanguageFilter(null);
@@ -116,8 +134,8 @@ export function App() {
   }, [xray]);
 
   useEffect(() => {
-    rendererRef.current?.setFilters(searchQuery, languageFilter);
-  }, [searchQuery, languageFilter]);
+    rendererRef.current?.setFilters(deferredSearchQuery, languageFilter);
+  }, [deferredSearchQuery, languageFilter]);
 
   useEffect(() => {
     rendererRef.current?.setMinimapVisible(!zenMode);
@@ -153,30 +171,38 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    const initialTarget = parseRepoQueryParam(window.location.search);
-    if (!initialTarget) return;
+    if (!initialRepoTarget) return;
 
     const controller = new AbortController();
     loadAbortRef.current = controller;
     setLoadingRepo(true);
     setLoadError(null);
 
-    void fetchGitHubRepo(initialTarget.owner, initialTarget.repo, initialTarget.branch, undefined, controller.signal)
+    void fetchGitHubRepo(
+      initialRepoTarget.owner,
+      initialRepoTarget.repo,
+      initialRepoTarget.branch,
+      undefined,
+      controller.signal,
+    )
       .then((loaded) => {
         if (controller.signal.aborted) return;
+        pendingInitialRepoRef.current = false;
         if (loaded.files.length === 0) {
-          setLoadError(`Repository "${initialTarget.owner}/${initialTarget.repo}" has no blob files.`);
+          setLoadError(`Repository "${initialRepoTarget.owner}/${initialRepoTarget.repo}" has no blob files.`);
+          setDataset((prev) => prev ?? PRESET_DATASETS[0]);
         } else {
           setDataset(loaded);
         }
       })
       .catch((err: unknown) => {
         if (controller.signal.aborted) return;
+        pendingInitialRepoRef.current = false;
         setLoadError(err instanceof Error ? err.message : 'Failed to load repository.');
+        setDataset((prev) => prev ?? PRESET_DATASETS[0]);
       })
       .finally(() => {
         if (!controller.signal.aborted) {
-          pendingInitialRepoRef.current = false;
           setLoadingRepo(false);
         }
       });
@@ -184,9 +210,10 @@ export function App() {
     return () => {
       controller.abort();
     };
-  }, []);
+  }, [initialRepoTarget]);
 
   useEffect(() => {
+    if (!dataset) return;
     if (pendingInitialRepoRef.current && dataset.source !== 'github') return;
     document.title =
       dataset.source === 'github' ? `${dataset.owner}/${dataset.repo} — RepoAtlas` : DEFAULT_TITLE;
@@ -198,6 +225,7 @@ export function App() {
 
   useEffect(() => {
     return () => {
+      previewAbortRef.current?.abort();
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
       }
@@ -206,7 +234,7 @@ export function App() {
 
   const handleSavePng = useCallback(async () => {
     const renderer = rendererRef.current;
-    if (!renderer || exportingPng) return;
+    if (!renderer || !dataset || !layout || exportingPng) return;
     setExportingPng(true);
     try {
       const slug = `${dataset.owner}/${dataset.repo}`;
@@ -229,10 +257,10 @@ export function App() {
     } finally {
       setExportingPng(false);
     }
-  }, [dataset.owner, dataset.repo, exportingPng, layout.files.length, layout.languages]);
+  }, [dataset, exportingPng, layout]);
 
   const handleCopyLink = useCallback(async () => {
-    const shareUrl = buildShareableRepoUrl(window.location.href, dataset);
+    const shareUrl = dataset ? buildShareableRepoUrl(window.location.href, dataset) : window.location.href;
     if (copyTimerRef.current !== null) {
       window.clearTimeout(copyTimerRef.current);
       copyTimerRef.current = null;
@@ -327,7 +355,11 @@ export function App() {
   };
 
   const handlePreviewSource = async () => {
-    if (!selectedFile || dataset.source !== 'github') return;
+    if (!selectedFile || !dataset || dataset.source !== 'github') return;
+    previewAbortRef.current?.abort();
+    const controller = new AbortController();
+    previewAbortRef.current = controller;
+
     setPreviewLoading(true);
     setPreviewError(null);
     try {
@@ -337,12 +369,20 @@ export function App() {
         dataset.branch,
         selectedFile.path,
         token,
+        controller.signal,
       );
+      if (controller.signal.aborted) return;
       setPreviewText(text);
     } catch (err) {
+      if (controller.signal.aborted) return;
       setPreviewError(err instanceof Error ? err.message : 'Failed to fetch preview.');
     } finally {
-      setPreviewLoading(false);
+      if (previewAbortRef.current === controller) {
+        previewAbortRef.current = null;
+      }
+      if (!controller.signal.aborted) {
+        setPreviewLoading(false);
+      }
     }
   };
 
@@ -353,7 +393,12 @@ export function App() {
     'preset:deskclub': 'deskclub',
   };
 
-  const hasFilter = searchQuery.trim().length > 0 || languageFilter !== null;
+  const hasFilter = deferredSearchQuery.trim().length > 0 || languageFilter !== null;
+  const badgeLabel = dataset
+    ? `${dataset.owner}/${dataset.repo}`
+    : initialRepoTarget
+      ? `${initialRepoTarget.owner}/${initialRepoTarget.repo}`
+      : 'loading';
 
   return (
     <main className="atlas-shell">
@@ -361,9 +406,11 @@ export function App() {
         ref={canvasRef}
         className="atlas-canvas"
         aria-label="RepoAtlas interactive repository treemap canvas"
-        onPointerDown={(e) => rendererRef.current?.handlePointerDown(e.clientX, e.clientY)}
-        onPointerMove={(e) => rendererRef.current?.handlePointerMove(e.clientX, e.clientY)}
-        onPointerUp={(e) => rendererRef.current?.handlePointerUp(e.clientX, e.clientY)}
+        onPointerDown={(e) => rendererRef.current?.handlePointerDown(e)}
+        onPointerMove={(e) => rendererRef.current?.handlePointerMove(e)}
+        onPointerUp={(e) => rendererRef.current?.handlePointerUp(e)}
+        onPointerCancel={(e) => rendererRef.current?.handlePointerCancel(e.pointerId)}
+        onLostPointerCapture={(e) => rendererRef.current?.handlePointerCancel(e.pointerId)}
         onDoubleClick={(e) => rendererRef.current?.handleDoubleClick(e.clientX, e.clientY)}
       />
 
@@ -375,9 +422,7 @@ export function App() {
                 <div className="brand-pill">
                   <span className="brand-dot" aria-hidden="true" />
                   <span>RepoAtlas</span>
-                  <span className="repo-badge">
-                    {dataset.owner}/{dataset.repo}
-                  </span>
+                  <span className="repo-badge">{badgeLabel}</span>
                 </div>
 
                 <form className="repo-form" onSubmit={(e) => void handleLoadGitHub(e)}>
@@ -399,7 +444,7 @@ export function App() {
                     <button
                       key={preset.id}
                       type="button"
-                      className={`btn-chip ${dataset.id === preset.id ? 'is-active' : ''}`}
+                      className={`btn-chip ${dataset?.id === preset.id ? 'is-active' : ''}`}
                       onClick={() => {
                         loadAbortRef.current?.abort();
                         pendingInitialRepoRef.current = false;
@@ -436,7 +481,7 @@ export function App() {
                   type="button"
                   className="btn-chip"
                   onClick={() => void handleSavePng()}
-                  disabled={exportingPng}
+                  disabled={exportingPng || !layout || !dataset}
                   title="Export high-res PNG die shot (S)"
                 >
                   {exportingPng ? 'Saving…' : 'Save PNG'}
@@ -509,7 +554,7 @@ export function App() {
               </div>
 
               <div className="lang-strip">
-                {layout.languages.slice(0, 6).map((lang) => {
+                {(layout?.languages ?? []).slice(0, 6).map((lang) => {
                   const active = languageFilter === lang.language;
                   return (
                     <button
@@ -540,7 +585,7 @@ export function App() {
               </div>
             )}
 
-            {dataset.truncated && (
+            {dataset?.truncated && (
               <div className="warn-pill">
                 GitHub truncated tree at 100k+ entries; displaying returned blobs.
               </div>
@@ -576,7 +621,7 @@ export function App() {
             </div>
             <div className="perf-cell">
               <span className="perf-label">LAYOUT</span>
-              <span className="perf-value">{layout.buildMs.toFixed(0)} ms</span>
+              <span className="perf-value">{(layout?.buildMs ?? 0).toFixed(0)} ms</span>
             </div>
           </aside>
 
@@ -596,7 +641,12 @@ export function App() {
                   className="btn-close-sm"
                   aria-label="Close file details"
                   onClick={() => {
+                    previewAbortRef.current?.abort();
+                    previewAbortRef.current = null;
                     setSelectedFile(null);
+                    setPreviewLoading(false);
+                    setPreviewText(null);
+                    setPreviewError(null);
                     rendererRef.current?.setSelectedFileId(null);
                   }}
                 >
@@ -621,11 +671,11 @@ export function App() {
                   Zoom to File
                 </button>
 
-                {dataset.source === 'github' && (
+                {dataset?.source === 'github' && (
                   <>
                     <a
                       className="btn-mini link-btn"
-                      href={`https://github.com/${dataset.owner}/${dataset.repo}/blob/${dataset.branch}/${selectedFile.path}`}
+                      href={`https://github.com/${encodeURIComponent(dataset.owner)}/${encodeURIComponent(dataset.repo)}/blob/${encodePathSegments(dataset.branch)}/${encodePathSegments(selectedFile.path)}`}
                       target="_blank"
                       rel="noreferrer"
                     >

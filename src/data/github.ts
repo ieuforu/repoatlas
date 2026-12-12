@@ -6,16 +6,25 @@ export interface ParsedRepoTarget {
   branch?: string;
 }
 
+export function encodePathSegments(value: string): string {
+  return value
+    .split('/')
+    .map((seg) => encodeURIComponent(seg))
+    .join('/');
+}
+
 export function parseRepoInput(raw: string): ParsedRepoTarget | null {
   const cleaned = raw.trim().replace(/\.git$/i, '').replace(/\/+$/, '');
   if (!cleaned) return null;
 
   let pathPart = cleaned;
+  let isUrl = false;
   if (cleaned.startsWith('http://') || cleaned.startsWith('https://')) {
     try {
       const url = new URL(cleaned);
       if (url.hostname.toLowerCase() !== 'github.com') return null;
       pathPart = url.pathname.replace(/^\/+/, '');
+      isUrl = true;
     } catch {
       return null;
     }
@@ -32,7 +41,18 @@ export function parseRepoInput(raw: string): ParsedRepoTarget | null {
 
   let branch: string | undefined;
   if (segments[2] === 'tree' && segments[3]) {
-    branch = segments.slice(3).join('/');
+    const rawBranchSegments = segments.slice(3);
+    branch = isUrl
+      ? rawBranchSegments
+          .map((seg) => {
+            try {
+              return decodeURIComponent(seg);
+            } catch {
+              return seg;
+            }
+          })
+          .join('/')
+      : rawBranchSegments.join('/');
   }
 
   return { owner, repo, branch };
@@ -47,11 +67,20 @@ export function parseRepoQueryParam(search: string): ParsedRepoTarget | null {
 
 export function buildShareableRepoUrl(
   currentHref: string,
-  target: Pick<RepoDataset, 'source' | 'owner' | 'repo'>,
+  target: Pick<RepoDataset, 'source' | 'owner' | 'repo'> & {
+    branch?: string;
+    defaultBranch?: string;
+  },
 ): string {
   const url = new URL(currentHref);
   if (target.source === 'github') {
-    url.searchParams.set('repo', `${target.owner}/${target.repo}`);
+    const preserveBranch =
+      Boolean(target.branch) &&
+      (target.defaultBranch === undefined || target.branch !== target.defaultBranch);
+    const repoSpec = preserveBranch
+      ? `${target.owner}/${target.repo}/tree/${target.branch}`
+      : `${target.owner}/${target.repo}`;
+    url.searchParams.set('repo', repoSpec);
   } else {
     url.searchParams.delete('repo');
   }
@@ -112,10 +141,11 @@ export async function fetchGitHubRepo(
   }
 
   const meta = (await metaRes.json()) as GitHubRepoResponse;
-  const branch = branchOverride || meta.default_branch || 'main';
+  const defaultBranch = meta.default_branch || 'main';
+  const branch = branchOverride || defaultBranch;
 
   const treeRes = await fetch(
-    `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/trees/${encodeURIComponent(branch)}?recursive=1`,
+    `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/trees/${encodePathSegments(branch)}?recursive=1`,
     { headers, signal },
   );
 
@@ -143,11 +173,19 @@ export async function fetchGitHubRepo(
     owner,
     repo,
     branch,
+    defaultBranch,
     description: meta.description ?? undefined,
     source: 'github',
     truncated: Boolean(treeData.truncated),
     files,
   };
+}
+
+export const PREVIEW_BYTE_LIMIT = 32 * 1024;
+const PREVIEW_TRUNCATION_SUFFIX = '\n\n… (truncated at 32 KB)';
+
+function makeAbortError(signal?: AbortSignal): unknown {
+  return signal?.reason ?? new DOMException('The operation was aborted.', 'AbortError');
 }
 
 export async function fetchRawFilePreview(
@@ -156,7 +194,12 @@ export async function fetchRawFilePreview(
   branch: string,
   filePath: string,
   token?: string,
+  signal?: AbortSignal,
 ): Promise<string> {
+  if (signal?.aborted) {
+    throw makeAbortError(signal);
+  }
+
   const headers: Record<string, string> = {
     Accept: 'application/vnd.github.raw+json',
   };
@@ -164,22 +207,73 @@ export async function fetchRawFilePreview(
     headers.Authorization = `Bearer ${token.trim()}`;
   }
 
-  const encodedPath = filePath
-    .split('/')
-    .map((seg) => encodeURIComponent(seg))
-    .join('/');
+  const encodedPath = encodePathSegments(filePath);
   const res = await fetch(
     `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodedPath}?ref=${encodeURIComponent(branch)}`,
-    { headers },
+    { headers, signal },
   );
 
   if (!res.ok) {
     throw new Error(`Preview unavailable (${res.status}).`);
   }
 
-  const text = await res.text();
-  if (text.length > 32000) {
-    return `${text.slice(0, 32000)}\n\n… (truncated at 32 KB)`;
+  if (!res.body) {
+    const text = await res.text();
+    if (signal?.aborted) {
+      throw makeAbortError(signal);
+    }
+    const bytes = new TextEncoder().encode(text);
+    if (bytes.byteLength > PREVIEW_BYTE_LIMIT) {
+      const sliced = new TextDecoder('utf-8').decode(bytes.subarray(0, PREVIEW_BYTE_LIMIT)).replace(/\uFFFD$/, '');
+      return `${sliced}${PREVIEW_TRUNCATION_SUFFIX}`;
+    }
+    return text;
   }
-  return text;
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  const chunks: string[] = [];
+  let receivedBytes = 0;
+  let truncated = false;
+
+  const onAbort = () => {
+    void reader.cancel(signal?.reason).catch(() => {});
+  };
+  signal?.addEventListener('abort', onAbort, { once: true });
+
+  try {
+    while (true) {
+      if (signal?.aborted) {
+        throw makeAbortError(signal);
+      }
+      const { done, value } = await reader.read();
+      if (signal?.aborted) {
+        throw makeAbortError(signal);
+      }
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+
+      if (receivedBytes + value.byteLength > PREVIEW_BYTE_LIMIT) {
+        const remaining = PREVIEW_BYTE_LIMIT - receivedBytes;
+        if (remaining > 0) {
+          chunks.push(decoder.decode(value.subarray(0, remaining), { stream: true }));
+        }
+        truncated = true;
+        await reader.cancel().catch(() => {});
+        break;
+      }
+
+      receivedBytes += value.byteLength;
+      chunks.push(decoder.decode(value, { stream: true }));
+    }
+
+    if (!truncated) {
+      chunks.push(decoder.decode());
+    }
+  } finally {
+    signal?.removeEventListener('abort', onAbort);
+  }
+
+  const text = chunks.join('');
+  return truncated ? `${text}${PREVIEW_TRUNCATION_SUFFIX}` : text;
 }

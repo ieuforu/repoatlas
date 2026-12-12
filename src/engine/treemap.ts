@@ -78,8 +78,10 @@ function buildHierarchy(files: RawRepoFile[]): TreeNode {
   return root;
 }
 
-function collapseAndAccumulate(node: TreeNode): void {
-  if (node.isFile) return;
+function collapseAndAccumulate(node: TreeNode): Map<string, { color: string; weight: number }> {
+  if (node.isFile) {
+    return new Map([[node.language, { color: node.color, weight: node.weight }]]);
+  }
 
   // Collapse single-directory chains so empty intermediate folders (e.g. `src/main/java`) stay readable.
   while (node.path !== '' && node.children.size === 1) {
@@ -93,20 +95,22 @@ function collapseAndAccumulate(node: TreeNode): void {
   let totalWeight = 0;
   let totalBytes = 0;
   let fileCount = 0;
-  const langBytes = new Map<string, { color: string; weight: number }>();
+  const langWeights = new Map<string, { color: string; weight: number }>();
 
   const list = Array.from(node.children.values());
   for (const child of list) {
-    collapseAndAccumulate(child);
+    const childLangs = collapseAndAccumulate(child);
     totalWeight += child.weight;
     totalBytes += child.rawSize;
     fileCount += child.fileCount;
 
-    const prev = langBytes.get(child.color);
-    if (prev) {
-      prev.weight += child.weight;
-    } else {
-      langBytes.set(child.color, { color: child.color, weight: child.weight });
+    for (const [lang, entry] of childLangs) {
+      const prev = langWeights.get(lang);
+      if (prev) {
+        prev.weight += entry.weight;
+      } else {
+        langWeights.set(lang, { color: entry.color, weight: entry.weight });
+      }
     }
   }
 
@@ -116,14 +120,20 @@ function collapseAndAccumulate(node: TreeNode): void {
   node.rawSize = totalBytes;
   node.fileCount = fileCount;
 
-  // Dominant language color accents the district header.
+  // Dominant language & color accent the district header.
   let bestWeight = -1;
-  for (const entry of langBytes.values()) {
+  let bestLang = 'Other';
+  let bestColor = '#475569';
+  for (const [lang, entry] of langWeights) {
     if (entry.weight > bestWeight) {
       bestWeight = entry.weight;
-      node.color = entry.color;
+      bestLang = lang;
+      bestColor = entry.color;
     }
   }
+  node.language = bestLang;
+  node.color = bestColor;
+  return langWeights;
 }
 
 function worstAspectRatio(row: number[], side: number, totalArea: number, sumWeight: number): number {
@@ -238,6 +248,7 @@ export function buildAtlasLayout(dataset: RepoDataset, worldWidth = 4800, worldH
   const quadTree = new QuadTree<FileRect>(bounds, 24, 9);
 
   let nextId = 1;
+  let nextBlockIndex = 1;
 
   const layoutChildren = (node: TreeNode, rect: Rect, depth: number) => {
     const children = node.sortedChildren ?? [];
@@ -256,6 +267,7 @@ export function buildAtlasLayout(dataset: RepoDataset, worldWidth = 4800, worldH
           w: Math.max(0.4, box.w - pad * 2),
           h: Math.max(0.4, box.h - pad * 2),
           path: child.path,
+          lowerPath: child.path.toLowerCase(),
           name: child.name,
           dirPath: node.path || '/',
           size: child.rawSize,
@@ -294,6 +306,8 @@ export function buildAtlasLayout(dataset: RepoDataset, worldWidth = 4800, worldH
           path: child.path,
           name: child.name,
           depth,
+          blockIndex: depth === 1 ? nextBlockIndex++ : undefined,
+          dominantLanguage: child.language || 'Other',
           headerH,
           fileCount: child.fileCount,
           totalBytes: child.rawSize,

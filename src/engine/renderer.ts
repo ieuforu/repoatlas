@@ -17,6 +17,14 @@ export interface AtlasRendererCallbacks {
   onPerfUpdate?: (stats: PerfStats) => void;
 }
 
+export interface PointerLike {
+  clientX: number;
+  clientY: number;
+  pointerId?: number;
+  pointerType?: string;
+  button?: number;
+}
+
 const MINIMAP_W = 168;
 const MINIMAP_H = 105;
 const MINIMAP_MARGIN = 14;
@@ -52,10 +60,15 @@ export class AtlasRenderer {
   private draggingCanvas = false;
   private draggingMinimap = false;
   private dragMoved = false;
+  private activePointerId: number | null = null;
   private lastPointerX = 0;
   private lastPointerY = 0;
 
+  private started = false;
+  private pendingWhenHidden = false;
   private rafId: number | null = null;
+  private perfFlushTimer: number | null = null;
+  private perfDirty = false;
   private lastFrameTs = 0;
   private lastPerfEmitTs = 0;
   private fpsAccum = 0;
@@ -64,6 +77,79 @@ export class AtlasRenderer {
   private lastFrameMs = 0;
   private lastQueryMs = 0;
   private lastNodesVisited = 0;
+
+  private motionQuery: MediaQueryList | null = null;
+  private readonly handleMotionChange = (ev: MediaQueryListEvent) => {
+    this.reducedMotion = ev.matches;
+  };
+
+  private readonly handleVisibilityChange = () => {
+    if (typeof document !== 'undefined' && !document.hidden) {
+      if (this.targetViewport !== null || this.pendingWhenHidden) {
+        this.pendingWhenHidden = false;
+        this.lastFrameTs = 0;
+        this.scheduleFrame(this.targetViewport !== null);
+      }
+    }
+  };
+
+  private readonly runFrame = (now: number) => {
+    this.rafId = null;
+    if (!this.started) return;
+
+    const rawDeltaMs = this.lastFrameTs > 0 ? now - this.lastFrameTs : 16.67;
+    const isContinuous = this.lastFrameTs > 0 && rawDeltaMs <= 100;
+    const dt = isContinuous ? Math.min(0.05, Math.max(0.001, rawDeltaMs / 1000)) : 1 / 60;
+    this.lastFrameTs = now;
+
+    const wasAnimating = this.targetViewport !== null;
+    if (wasAnimating) {
+      this.stepCamera(dt);
+      this.perfDirty = true;
+    }
+
+    const t0 = performance.now();
+    this.render();
+    const renderElapsed = performance.now() - t0;
+
+    this.lastFrameMs = this.lastFrameMs === 0 ? renderElapsed : this.lastFrameMs * 0.8 + renderElapsed * 0.2;
+    if (isContinuous) {
+      this.fpsAccum += dt;
+      this.fpsFrames += 1;
+      if (this.fpsAccum >= 0.35) {
+        this.currentFps = Math.round(this.fpsFrames / this.fpsAccum);
+        this.fpsAccum = 0;
+        this.fpsFrames = 0;
+      }
+    } else {
+      this.fpsAccum = 0;
+      this.fpsFrames = 0;
+    }
+
+    if (this.perfDirty) {
+      const finishedAnimation = wasAnimating && this.targetViewport === null;
+      if (finishedAnimation || now - this.lastPerfEmitTs >= 250) {
+        this.clearPerfFlushTimer();
+        this.perfDirty = false;
+        this.lastPerfEmitTs = now;
+        this.emitPerf();
+      } else if (this.targetViewport === null && this.perfFlushTimer === null && typeof window !== 'undefined') {
+        const delay = Math.max(16, 250 - (now - this.lastPerfEmitTs));
+        this.perfFlushTimer = window.setTimeout(() => {
+          this.perfFlushTimer = null;
+          if (this.started && this.perfDirty) {
+            this.perfDirty = false;
+            this.lastPerfEmitTs = performance.now();
+            this.emitPerf();
+          }
+        }, delay);
+      }
+    }
+
+    if (this.targetViewport !== null && (typeof document === 'undefined' || !document.hidden)) {
+      this.rafId = requestAnimationFrame(this.runFrame);
+    }
+  };
 
   constructor(canvas: HTMLCanvasElement, callbacks: AtlasRendererCallbacks = {}) {
     this.canvas = canvas;
@@ -74,74 +160,102 @@ export class AtlasRenderer {
 
     if (typeof window !== 'undefined' && window.matchMedia) {
       const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+      this.motionQuery = mq;
       this.reducedMotion = mq.matches;
-      mq.addEventListener?.('change', (ev) => {
-        this.reducedMotion = ev.matches;
-      });
+      mq.addEventListener?.('change', this.handleMotionChange);
     }
 
     this.resize();
   }
 
   start() {
-    if (this.rafId !== null) return;
-    this.lastFrameTs = performance.now();
-    this.lastPerfEmitTs = this.lastFrameTs;
-
-    const frame = (now: number) => {
-      const dt = Math.min(0.05, Math.max(0.001, (now - this.lastFrameTs) / 1000));
-      this.lastFrameTs = now;
-
-      this.stepCamera(dt);
-      const t0 = performance.now();
-      this.render();
-      const renderElapsed = performance.now() - t0;
-
-      this.lastFrameMs = this.lastFrameMs * 0.8 + renderElapsed * 0.2;
-      this.fpsAccum += dt;
-      this.fpsFrames += 1;
-      if (this.fpsAccum >= 0.4) {
-        this.currentFps = Math.round(this.fpsFrames / this.fpsAccum);
-        this.fpsAccum = 0;
-        this.fpsFrames = 0;
-      }
-
-      if (now - this.lastPerfEmitTs >= 250) {
-        this.lastPerfEmitTs = now;
-        this.emitPerf();
-      }
-
-      this.rafId = requestAnimationFrame(frame);
-    };
-
-    this.rafId = requestAnimationFrame(frame);
+    if (this.started) return;
+    this.started = true;
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this.handleVisibilityChange);
+    }
+    this.scheduleFrame(true);
   }
 
   destroy() {
+    this.started = false;
     if (this.rafId !== null) {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;
     }
+    this.clearPerfFlushTimer();
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.handleVisibilityChange);
+    }
+    this.motionQuery?.removeEventListener?.('change', this.handleMotionChange);
   }
 
-  setLayout(layout: AtlasLayout) {
+  scheduleFrame(trackPerf = false) {
+    if (trackPerf) {
+      this.perfDirty = true;
+    }
+    if (!this.started) return;
+    if (typeof document !== 'undefined' && document.hidden) {
+      this.pendingWhenHidden = true;
+      return;
+    }
+    if (this.rafId !== null) return;
+    this.rafId = requestAnimationFrame(this.runFrame);
+  }
+
+  private clearPerfFlushTimer() {
+    if (this.perfFlushTimer !== null && typeof window !== 'undefined') {
+      window.clearTimeout(this.perfFlushTimer);
+      this.perfFlushTimer = null;
+    }
+  }
+
+  setLayout(layout: AtlasLayout | null) {
     this.layout = layout;
     this.selectedFileId = null;
     this.hoveredFile = null;
     this.visibleFiles.length = 0;
+
+    if (!layout) {
+      this.minimapCache = null;
+      this.targetViewport = null;
+      this.scheduleFrame();
+      return;
+    }
+
     this.buildMinimapCache(layout);
     this.buildAtlasCache();
-    this.fitAll(true);
+    this.viewport = computeFitViewport(layout.bounds, this.screenW, this.screenH);
+    this.targetViewport = null;
+
+    if (typeof document !== 'undefined' && document.hidden) {
+      this.scheduleFrame(true);
+      return;
+    }
+
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+    const t0 = performance.now();
     this.render();
+    this.lastFrameMs = performance.now() - t0;
+    this.clearPerfFlushTimer();
+    this.perfDirty = false;
+    this.lastPerfEmitTs = performance.now();
     this.emitPerf();
   }
 
   setXRay(enabled: boolean) {
+    if (this.xray === enabled) return;
     this.xray = enabled;
+    this.scheduleFrame();
   }
 
   setMinimapVisible(visible: boolean) {
+    if (this.showMinimap === visible) return;
     this.showMinimap = visible;
+    this.scheduleFrame();
   }
 
   setFilters(searchQuery: string, languageFilter: string | null) {
@@ -151,13 +265,13 @@ export class AtlasRenderer {
     }
     this.searchQuery = nextSearch;
     this.languageFilter = languageFilter;
-    if (this.layout) {
-      this.buildAtlasCache();
-    }
+    this.scheduleFrame();
   }
 
   setSelectedFileId(id: number | null) {
+    if (this.selectedFileId === id) return;
     this.selectedFileId = id;
+    this.scheduleFrame();
   }
 
   async exportDieShotPng(meta: {
@@ -270,6 +384,7 @@ export class AtlasRenderer {
     } else {
       this.targetViewport = target;
     }
+    this.scheduleFrame(true);
   }
 
   flyToRect(rect: Rect) {
@@ -280,6 +395,7 @@ export class AtlasRenderer {
     } else {
       this.targetViewport = target;
     }
+    this.scheduleFrame(true);
   }
 
   flyToMatches(matches: FileRect[]) {
@@ -308,14 +424,33 @@ export class AtlasRenderer {
     this.screenH = Math.max(240, rect.height || window.innerHeight);
     this.dpr = Math.min(window.devicePixelRatio || 1, 2.5);
 
-    this.canvas.width = Math.round(this.screenW * this.dpr);
-    this.canvas.height = Math.round(this.screenH * this.dpr);
+    const nextW = Math.round(this.screenW * this.dpr);
+    const nextH = Math.round(this.screenH * this.dpr);
+    if (this.canvas.width !== nextW || this.canvas.height !== nextH) {
+      this.canvas.width = nextW;
+      this.canvas.height = nextH;
+    }
+    this.scheduleFrame(true);
   }
 
-  handlePointerDown(clientX: number, clientY: number) {
+  handlePointerDown(e: PointerLike) {
+    if (e.pointerType === 'mouse' && (e.button ?? 0) !== 0) return;
+    if (this.activePointerId !== null && e.pointerId !== undefined && e.pointerId !== this.activePointerId) {
+      return;
+    }
+
+    if (e.pointerId !== undefined) {
+      this.activePointerId = e.pointerId;
+      try {
+        this.canvas.setPointerCapture?.(e.pointerId);
+      } catch {
+        // Synthetic pointer events may not hold an active browser pointer ID
+      }
+    }
+
     const rect = this.canvas.getBoundingClientRect();
-    const sx = clientX - rect.left;
-    const sy = clientY - rect.top;
+    const sx = e.clientX - rect.left;
+    const sy = e.clientY - rect.top;
 
     this.lastPointerX = sx;
     this.lastPointerY = sy;
@@ -325,6 +460,7 @@ export class AtlasRenderer {
     if (this.isInsideMinimap(sx, sy)) {
       this.draggingMinimap = true;
       this.panViaMinimap(sx, sy);
+      this.scheduleFrame(true);
       return;
     }
 
@@ -332,14 +468,24 @@ export class AtlasRenderer {
     this.canvas.style.cursor = 'grabbing';
   }
 
-  handlePointerMove(clientX: number, clientY: number) {
+  handlePointerMove(e: PointerLike) {
+    if (
+      (this.draggingCanvas || this.draggingMinimap) &&
+      this.activePointerId !== null &&
+      e.pointerId !== undefined &&
+      e.pointerId !== this.activePointerId
+    ) {
+      return;
+    }
+
     const rect = this.canvas.getBoundingClientRect();
-    const sx = clientX - rect.left;
-    const sy = clientY - rect.top;
+    const sx = e.clientX - rect.left;
+    const sy = e.clientY - rect.top;
 
     if (this.draggingMinimap) {
       this.dragMoved = true;
       this.panViaMinimap(sx, sy);
+      this.scheduleFrame(true);
       return;
     }
 
@@ -349,15 +495,21 @@ export class AtlasRenderer {
       if (Math.abs(dx) > 2 || Math.abs(dy) > 2) {
         this.dragMoved = true;
       }
-      this.viewport.x += dx;
-      this.viewport.y += dy;
-      this.lastPointerX = sx;
-      this.lastPointerY = sy;
+      if (dx !== 0 || dy !== 0) {
+        this.viewport.x += dx;
+        this.viewport.y += dy;
+        this.lastPointerX = sx;
+        this.lastPointerY = sy;
+        this.scheduleFrame(true);
+      }
       return;
     }
 
     if (this.isInsideMinimap(sx, sy)) {
-      this.hoveredFile = null;
+      if (this.hoveredFile !== null) {
+        this.hoveredFile = null;
+        this.scheduleFrame();
+      }
       this.canvas.style.cursor = 'crosshair';
       return;
     }
@@ -365,28 +517,72 @@ export class AtlasRenderer {
     if (!this.layout) return;
     const world = screenToWorld(this.viewport, sx, sy);
     const hit = this.layout.quadTree.hitTest(world.x, world.y);
-    this.hoveredFile = hit;
+    if (hit !== this.hoveredFile) {
+      this.hoveredFile = hit;
+      this.scheduleFrame();
+    }
     this.canvas.style.cursor = hit ? 'pointer' : 'grab';
   }
 
-  handlePointerUp(clientX: number, clientY: number) {
+  handlePointerUp(e: PointerLike) {
+    if (e.pointerType === 'mouse' && (e.button ?? 0) !== 0) return;
+    if (this.activePointerId !== null && e.pointerId !== undefined && e.pointerId !== this.activePointerId) {
+      return;
+    }
+
+    const wasDraggingCanvas = this.draggingCanvas;
     const wasDraggingMinimap = this.draggingMinimap;
     const wasMoved = this.dragMoved;
+
     this.draggingCanvas = false;
     this.draggingMinimap = false;
+    this.dragMoved = false;
+    this.activePointerId = null;
     this.canvas.style.cursor = this.hoveredFile ? 'pointer' : 'grab';
+
+    if (e.pointerId !== undefined && this.canvas.hasPointerCapture?.(e.pointerId)) {
+      try {
+        this.canvas.releasePointerCapture(e.pointerId);
+      } catch {
+        // Ignore if capture was already released
+      }
+    }
+
+    if (!wasDraggingCanvas && !wasDraggingMinimap) return;
+    if (wasDraggingCanvas && this.hoveredFile !== null) {
+      this.scheduleFrame();
+    }
 
     if (wasDraggingMinimap || wasMoved || !this.layout) return;
 
     const rect = this.canvas.getBoundingClientRect();
-    const sx = clientX - rect.left;
-    const sy = clientY - rect.top;
+    const sx = e.clientX - rect.left;
+    const sy = e.clientY - rect.top;
     if (this.isInsideMinimap(sx, sy)) return;
 
     const world = screenToWorld(this.viewport, sx, sy);
     const hit = this.layout.quadTree.hitTest(world.x, world.y);
-    this.selectedFileId = hit ? hit.id : null;
+    const nextSelectedId = hit ? hit.id : null;
+    if (this.selectedFileId !== nextSelectedId) {
+      this.selectedFileId = nextSelectedId;
+      this.scheduleFrame();
+    }
     this.callbacks.onSelectFile?.(hit);
+  }
+
+  handlePointerCancel(pointerId?: number) {
+    if (this.activePointerId !== null && pointerId !== undefined && pointerId !== this.activePointerId) {
+      return;
+    }
+    const wasDraggingCanvas = this.draggingCanvas;
+    this.draggingCanvas = false;
+    this.draggingMinimap = false;
+    this.dragMoved = false;
+    this.activePointerId = null;
+    this.canvas.style.cursor = this.hoveredFile ? 'pointer' : 'grab';
+    if (wasDraggingCanvas && this.hoveredFile !== null) {
+      this.scheduleFrame();
+    }
   }
 
   handleDoubleClick(clientX: number, clientY: number) {
@@ -423,6 +619,7 @@ export class AtlasRenderer {
       this.viewport.x -= deltaX;
       this.viewport.y -= deltaY;
     }
+    this.scheduleFrame(true);
   }
 
   private findSmallestDirAt(wx: number, wy: number): DirRect | null {
@@ -463,7 +660,7 @@ export class AtlasRenderer {
     if (this.languageFilter && file.language !== this.languageFilter) {
       return false;
     }
-    if (this.searchQuery && !file.path.toLowerCase().includes(this.searchQuery)) {
+    if (this.searchQuery && !file.lowerPath.includes(this.searchQuery)) {
       return false;
     }
     return true;
@@ -488,7 +685,7 @@ export class AtlasRenderer {
     cctx.scale(cacheScale, cacheScale);
 
     this.drawDieFrameAndBlocks(cctx, b, cacheScale);
-    this.drawDieCells(cctx, this.layout.files, cacheScale, false);
+    this.drawDieCells(cctx, this.layout.files, cacheScale, false, false);
     cctx.restore();
   }
 
@@ -513,20 +710,23 @@ export class AtlasRenderer {
 
     const qStart = performance.now();
     this.lastNodesVisited = this.layout.quadTree.queryRange(viewBounds, this.visibleFiles);
-    this.lastQueryMs = this.lastQueryMs * 0.7 + (performance.now() - qStart) * 0.3;
+    const queryElapsed = performance.now() - qStart;
+    this.lastQueryMs = this.lastQueryMs === 0 ? queryElapsed : this.lastQueryMs * 0.7 + queryElapsed * 0.3;
 
     ctx.save();
     ctx.translate(this.viewport.x, this.viewport.y);
     ctx.scale(scale, scale);
 
-    // Hybrid LOD: single-blit cached silicon overview when zoomed out on large repos, live QuadTree vector LOD when zoomed in.
-    const useOverviewCache = Boolean(this.atlasCache && this.visibleFiles.length > 900 && scale < 0.75);
+    // Hybrid LOD: single-blit cached silicon overview when zoomed out on unfiltered large repos, live QuadTree vector LOD otherwise.
+    const useOverviewCache = Boolean(
+      this.atlasCache && !this.isFilterActive() && this.visibleFiles.length > 900 && scale < 0.75,
+    );
     if (useOverviewCache && this.atlasCache) {
       const b = this.layout.bounds;
       ctx.drawImage(this.atlasCache, b.x, b.y, b.w, b.h);
     } else {
       this.drawDieFrameAndBlocks(ctx, viewBounds, scale);
-      this.drawDieCells(ctx, this.visibleFiles, scale, true);
+      this.drawDieCells(ctx, this.visibleFiles, scale, true, true);
     }
 
     if (this.hoveredFile) {
@@ -608,15 +808,12 @@ export class AtlasRenderer {
     }
     ctx.stroke();
 
-    let blkNum = 0;
     for (let i = 0; i < this.layout.dirs.length; i++) {
       const dir = this.layout.dirs[i];
       if (!rectIntersects(dir, viewBounds)) continue;
       const sw = dir.w * scale;
       const sh = dir.h * scale;
       if (sw < 28 || sh < 20) continue;
-
-      if (dir.depth === 1) blkNum += 1;
 
       ctx.fillStyle = dir.depth === 1 ? DIE_PALETTE.districtTopFill : DIE_PALETTE.districtSubFill;
       ctx.fillRect(dir.x, dir.y, dir.w, dir.h);
@@ -628,7 +825,7 @@ export class AtlasRenderer {
       if (dir.headerH > 0 && sw >= 76 && dir.headerH * scale >= 9) {
         const fontSize = Math.min(11.5 / scale, dir.headerH * 0.64);
         const topPad = (dir.headerH - fontSize) * 0.45;
-        const accent = getDieLanguageColor(languageNameFromColor(dir.accentColor));
+        const accent = getDieLanguageColor(dir.dominantLanguage);
 
         ctx.fillStyle = accent;
         ctx.fillRect(dir.x + 4 / scale, dir.y + topPad, 3 / scale, fontSize);
@@ -637,7 +834,8 @@ export class AtlasRenderer {
         ctx.font = `600 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, monospace`;
         ctx.textBaseline = 'top';
 
-        const prefix = dir.depth === 1 ? `BLK-${String(blkNum).padStart(2, '0')} · ` : '';
+        const prefix =
+          dir.blockIndex !== undefined ? `BLK-${String(dir.blockIndex).padStart(2, '0')} · ` : '';
         const text = `${prefix}${dir.name.toUpperCase()} (${dir.fileCount})`;
         const label = fitText(ctx, text, dir.w - 14 / scale);
         if (label) {
@@ -647,8 +845,14 @@ export class AtlasRenderer {
     }
   }
 
-  private drawDieCells(ctx: CanvasRenderingContext2D, list: FileRect[], scale: number, allowLabels: boolean) {
-    const filterOn = this.isFilterActive();
+  private drawDieCells(
+    ctx: CanvasRenderingContext2D,
+    list: FileRect[],
+    scale: number,
+    allowLabels: boolean,
+    applyFilter = true,
+  ) {
+    const filterOn = applyFilter && this.isFilterActive();
 
     for (let i = 0; i < list.length; i++) {
       const f = list[i];
@@ -822,25 +1026,6 @@ export class AtlasRenderer {
       quadNodesVisited: this.lastNodesVisited,
     });
   }
-}
-
-const COLOR_TO_LANG: Record<string, string> = {
-  '#3b82f6': 'TypeScript',
-  '#eab308': 'JavaScript',
-  '#06b6d4': 'Go',
-  '#f97316': 'Swift',
-  '#e11d48': 'Rust',
-  '#84cc16': 'Python',
-  '#a855f7': 'CSS',
-  '#ec4899': 'HTML',
-  '#64748b': 'Config',
-  '#94a3b8': 'Markdown',
-  '#10b981': 'C / Systems',
-  '#14b8a6': 'Shell',
-};
-
-function languageNameFromColor(hex: string): string {
-  return COLOR_TO_LANG[hex] ?? 'Other';
 }
 
 function fitText(ctx: CanvasRenderingContext2D, text: string, maxWorldWidth: number): string {
