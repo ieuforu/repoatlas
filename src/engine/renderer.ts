@@ -29,7 +29,7 @@ const MINIMAP_W = 168;
 const MINIMAP_H = 105;
 const MINIMAP_MARGIN = 14;
 const ATLAS_CACHE_W = 3200;
-const ATLAS_CACHE_H = 2000;
+const ATLAS_CACHE_PAD_PX = 16;
 
 export class AtlasRenderer {
   private canvas: HTMLCanvasElement;
@@ -56,6 +56,7 @@ export class AtlasRenderer {
   private visibleFiles: FileRect[] = [];
   private minimapCache: HTMLCanvasElement | null = null;
   private atlasCache: HTMLCanvasElement | null = null;
+  private atlasCacheScale = 1;
 
   private draggingCanvas = false;
   private draggingMinimap = false;
@@ -218,6 +219,7 @@ export class AtlasRenderer {
 
     if (!layout) {
       this.minimapCache = null;
+      this.atlasCache = null;
       this.targetViewport = null;
       this.scheduleFrame();
       return;
@@ -318,7 +320,16 @@ export class AtlasRenderer {
     const drawX = Math.round((outW - drawW) / 2);
     const drawY = Math.round(topPad + (availH - drawH) / 2);
 
-    octx.drawImage(this.atlasCache, drawX, drawY, drawW, drawH);
+    const scaleX = drawW / b.w;
+    const scaleY = drawH / b.h;
+    const padWorld = ATLAS_CACHE_PAD_PX / this.atlasCacheScale;
+    octx.drawImage(
+      this.atlasCache,
+      drawX - padWorld * scaleX,
+      drawY - padWorld * scaleY,
+      (this.atlasCache.width / this.atlasCacheScale) * scaleX,
+      (this.atlasCache.height / this.atlasCacheScale) * scaleY,
+    );
 
     if (this.xray) {
       octx.save();
@@ -668,23 +679,39 @@ export class AtlasRenderer {
 
   private buildAtlasCache() {
     if (!this.layout) return;
+    const b = this.layout.bounds;
+    if (b.w <= 0 || b.h <= 0) return;
+
+    const cacheScale = Math.min(ATLAS_CACHE_W / b.w, ATLAS_CACHE_W / b.h);
+    const cacheW = Math.max(1, Math.ceil(b.w * cacheScale)) + ATLAS_CACHE_PAD_PX * 2;
+    const cacheH = Math.max(1, Math.ceil(b.h * cacheScale)) + ATLAS_CACHE_PAD_PX * 2;
+
     if (!this.atlasCache) {
       this.atlasCache = document.createElement('canvas');
-      this.atlasCache.width = ATLAS_CACHE_W;
-      this.atlasCache.height = ATLAS_CACHE_H;
     }
-    const cctx = this.atlasCache.getContext('2d', { alpha: false });
+    if (this.atlasCache.width !== cacheW || this.atlasCache.height !== cacheH) {
+      this.atlasCache.width = cacheW;
+      this.atlasCache.height = cacheH;
+    }
+    const cctx = this.atlasCache.getContext('2d');
     if (!cctx) return;
 
-    const b = this.layout.bounds;
-    const cacheScale = ATLAS_CACHE_W / b.w;
+    this.atlasCacheScale = cacheScale;
+    const padWorld = ATLAS_CACHE_PAD_PX / cacheScale;
+    const cacheViewBounds: Rect = {
+      x: b.x - padWorld,
+      y: b.y - padWorld,
+      w: cacheW / cacheScale,
+      h: cacheH / cacheScale,
+    };
 
     cctx.save();
-    cctx.fillStyle = DIE_PALETTE.backdrop;
-    cctx.fillRect(0, 0, ATLAS_CACHE_W, ATLAS_CACHE_H);
+    cctx.setTransform(1, 0, 0, 1, 0, 0);
+    cctx.clearRect(0, 0, cacheW, cacheH);
+    cctx.translate(ATLAS_CACHE_PAD_PX - b.x * cacheScale, ATLAS_CACHE_PAD_PX - b.y * cacheScale);
     cctx.scale(cacheScale, cacheScale);
 
-    this.drawDieFrameAndBlocks(cctx, b, cacheScale);
+    this.drawDieFrameAndBlocks(cctx, cacheViewBounds, cacheScale);
     this.drawDieCells(cctx, this.layout.files, cacheScale, false, false);
     cctx.restore();
   }
@@ -723,7 +750,14 @@ export class AtlasRenderer {
     );
     if (useOverviewCache && this.atlasCache) {
       const b = this.layout.bounds;
-      ctx.drawImage(this.atlasCache, b.x, b.y, b.w, b.h);
+      const padWorld = ATLAS_CACHE_PAD_PX / this.atlasCacheScale;
+      ctx.drawImage(
+        this.atlasCache,
+        b.x - padWorld,
+        b.y - padWorld,
+        this.atlasCache.width / this.atlasCacheScale,
+        this.atlasCache.height / this.atlasCacheScale,
+      );
     } else {
       this.drawDieFrameAndBlocks(ctx, viewBounds, scale);
       this.drawDieCells(ctx, this.visibleFiles, scale, true, true);
@@ -944,7 +978,12 @@ export class AtlasRenderer {
     for (let i = 0; i < layout.files.length; i++) {
       const f = layout.files[i];
       octx.fillStyle = getDieLanguageColor(f.language);
-      octx.fillRect(f.x * sx, f.y * sy, Math.max(1, f.w * sx), Math.max(1, f.h * sy));
+      octx.fillRect(
+        (f.x - layout.bounds.x) * sx,
+        (f.y - layout.bounds.y) * sy,
+        Math.max(1, f.w * sx),
+        Math.max(1, f.h * sy),
+      );
     }
     this.minimapCache = off;
   }

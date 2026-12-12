@@ -59,13 +59,14 @@ function buildHierarchy(files: RawRepoFile[]): TreeNode {
 
     const fileName = parts[parts.length - 1];
     const meta = detectLanguage(file.path);
-    const weight = Math.pow(Math.max(file.size, 180), 0.52);
+    const rawSize = Number.isFinite(file.size) && file.size > 0 ? file.size : 0;
+    const weight = Math.pow(Math.max(rawSize, 180), 0.52);
     const fileNode: TreeNode = {
       name: fileName,
       path: file.path,
       isFile: true,
       weight,
-      rawSize: file.size,
+      rawSize,
       fileCount: 1,
       language: meta.language,
       color: meta.color,
@@ -199,15 +200,21 @@ function squarify(nodes: TreeNode[], container: Rect): AssignedBox[] {
     }
 
     const rowWeightSum = rowWeights.reduce((a, b) => a + b, 0);
-    const rowFraction = remainingWeight > 0 ? rowWeightSum / remainingWeight : 1;
-    remainingWeight -= rowWeightSum;
+    const rowFraction =
+      idx >= valid.length ? 1 : remainingWeight > 0 ? Math.min(1, rowWeightSum / remainingWeight) : 1;
+    remainingWeight = Math.max(0, remainingWeight - rowWeightSum);
 
     if (rw >= rh) {
       // Slice vertical strip on the left
       const stripW = rw * rowFraction;
       let cy = ry;
       for (let i = 0; i < rowNodes.length; i++) {
-        const itemH = rowWeightSum > 0 ? rh * (rowWeights[i] / rowWeightSum) : rh;
+        const itemH =
+          i === rowNodes.length - 1
+            ? Math.max(0, ry + rh - cy)
+            : rowWeightSum > 0
+              ? rh * (rowWeights[i] / rowWeightSum)
+              : rh / rowNodes.length;
         out.push({
           node: rowNodes[i],
           rect: { x: rx, y: cy, w: stripW, h: itemH },
@@ -221,7 +228,12 @@ function squarify(nodes: TreeNode[], container: Rect): AssignedBox[] {
       const stripH = rh * rowFraction;
       let cx = rx;
       for (let i = 0; i < rowNodes.length; i++) {
-        const itemW = rowWeightSum > 0 ? rw * (rowWeights[i] / rowWeightSum) : rw;
+        const itemW =
+          i === rowNodes.length - 1
+            ? Math.max(0, rx + rw - cx)
+            : rowWeightSum > 0
+              ? rw * (rowWeights[i] / rowWeightSum)
+              : rw / rowNodes.length;
         out.push({
           node: rowNodes[i],
           rect: { x: cx, y: ry, w: itemW, h: stripH },
@@ -239,7 +251,9 @@ function squarify(nodes: TreeNode[], container: Rect): AssignedBox[] {
 
 export function buildAtlasLayout(dataset: RepoDataset, worldWidth = 4800, worldHeight = 3000): AtlasLayout {
   const t0 = performance.now();
-  const bounds: Rect = { x: 0, y: 0, w: worldWidth, h: worldHeight };
+  const safeW = Number.isFinite(worldWidth) && worldWidth > 0 ? worldWidth : 4800;
+  const safeH = Number.isFinite(worldHeight) && worldHeight > 0 ? worldHeight : 3000;
+  const bounds: Rect = { x: 0, y: 0, w: safeW, h: safeH };
   const root = buildHierarchy(dataset.files);
 
   const files: FileRect[] = [];
@@ -264,8 +278,8 @@ export function buildAtlasLayout(dataset: RepoDataset, worldWidth = 4800, worldH
           id: nextId++,
           x: box.x + pad,
           y: box.y + pad,
-          w: Math.max(0.4, box.w - pad * 2),
-          h: Math.max(0.4, box.h - pad * 2),
+          w: Math.max(0.05, box.w - pad * 2),
+          h: Math.max(0.05, box.h - pad * 2),
           path: child.path,
           lowerPath: child.path.toLowerCase(),
           name: child.name,
@@ -301,8 +315,8 @@ export function buildAtlasLayout(dataset: RepoDataset, worldWidth = 4800, worldH
         dirs.push({
           x: box.x + pad * 0.5,
           y: box.y + pad * 0.5,
-          w: Math.max(0.5, box.w - pad),
-          h: Math.max(0.5, box.h - pad),
+          w: Math.max(0.05, box.w - pad),
+          h: Math.max(0.05, box.h - pad),
           path: child.path,
           name: child.name,
           depth,
@@ -317,15 +331,16 @@ export function buildAtlasLayout(dataset: RepoDataset, worldWidth = 4800, worldH
         const inner: Rect = {
           x: box.x + pad,
           y: box.y + pad + headerH,
-          w: Math.max(0.5, box.w - pad * 2),
-          h: Math.max(0.5, box.h - pad * 2 - headerH),
+          w: Math.max(0, box.w - pad * 2),
+          h: Math.max(0, box.h - pad * 2 - headerH),
         };
         layoutChildren(child, inner, depth + 1);
       }
     }
   };
 
-  layoutChildren(root, { x: 24, y: 24, w: worldWidth - 48, h: worldHeight - 48 }, 1);
+  const margin = Math.min(24, safeW * 0.1, safeH * 0.1);
+  layoutChildren(root, { x: margin, y: margin, w: safeW - margin * 2, h: safeH - margin * 2 }, 1);
 
   const languages = Array.from(langMap.values()).sort((a, b) => b.count - a.count);
   const buildMs = performance.now() - t0;

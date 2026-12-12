@@ -88,6 +88,33 @@ describe('parseRepoInput & URL helpers', () => {
   it('encodes path and branch segments without escaping slash separators', () => {
     expect(encodePathSegments('feat/c# ui/file?.tsx')).toBe('feat/c%23%20ui/file%3F.tsx');
   });
+
+  it('parses schemeless and www.github.com URLs and rejects dot-segment path traversal', () => {
+    expect(parseRepoInput('github.com/facebook/react')).toEqual({
+      owner: 'facebook',
+      repo: 'react',
+      branch: undefined,
+    });
+    expect(parseRepoInput('www.github.com/ieuforu/deskclub/tree/release/v1.0%23rc')).toEqual({
+      owner: 'ieuforu',
+      repo: 'deskclub',
+      branch: 'release/v1.0#rc',
+    });
+    expect(parseRepoInput('https://www.github.com/facebook/react')).toEqual({
+      owner: 'facebook',
+      repo: 'react',
+      branch: undefined,
+    });
+    expect(parseRepoInput('github.com/only-owner')).toBeNull();
+
+    // Dot-segment path traversal attempts must be rejected (including %2F..%2F.. inside URLs and ?repo= params)
+    expect(parseRepoInput('../rate_limit')).toBeNull();
+    expect(parseRepoInput('acme/..')).toBeNull();
+    expect(parseRepoInput('./demo')).toBeNull();
+    expect(parseRepoInput('acme/demo/tree/../../rate_limit')).toBeNull();
+    expect(parseRepoInput('https://github.com/acme/demo/tree/feat%2F..%2F..%2Frate_limit')).toBeNull();
+    expect(parseRepoQueryParam('?repo=acme%2Fdemo%2Ftree%2F..%2F..%2Frate_limit')).toBeNull();
+  });
 });
 
 describe('fetchGitHubRepo & fetchRawFilePreview', () => {
@@ -100,7 +127,11 @@ describe('fetchGitHubRepo & fetchRawFilePreview', () => {
         return new Response(
           JSON.stringify({
             truncated: false,
-            tree: [{ path: 'src/index.ts', type: 'blob', size: 512 }],
+            tree: [
+              { path: 'src/index.ts', type: 'blob', size: 512 },
+              { path: 'src/__init__.py', type: 'blob', size: 0 },
+              { path: '../escaped.ts', type: 'blob', size: 128 },
+            ],
           }),
           { status: 200 },
         );
@@ -116,6 +147,27 @@ describe('fetchGitHubRepo & fetchRawFilePreview', () => {
     expect(requestedUrls[1]).toBe(
       'https://api.github.com/repos/acme/demo/git/trees/feat/c%231?recursive=1',
     );
+    expect(dataset.files).toEqual([
+      { path: 'src/index.ts', size: 512 },
+      { path: 'src/__init__.py', size: 0 },
+    ]);
+  });
+
+  it('rejects dot-segment traversal in fetchGitHubRepo and fetchRawFilePreview', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    await expect(fetchGitHubRepo('..', 'rate_limit')).rejects.toThrow(/Invalid repository/);
+    await expect(fetchRawFilePreview('acme', 'demo', 'main', '../secret.txt')).rejects.toThrow(
+      /Invalid repository or file path/,
+    );
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    fetchSpy.mockResolvedValueOnce(
+      new Response(JSON.stringify({ default_branch: '../../rate_limit', description: null }), {
+        status: 200,
+      }),
+    );
+    await expect(fetchGitHubRepo('acme', 'demo')).rejects.toThrow(/Invalid branch name/);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
   });
 
   it('streams raw file previews up to 32 KB and cancels remaining multi-MB stream chunks', async () => {
