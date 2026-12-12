@@ -1,5 +1,7 @@
 # RepoAtlas
 
+[![CI](https://github.com/ieuforu/repoatlas/actions/workflows/ci.yml/badge.svg)](https://github.com/ieuforu/repoatlas/actions/workflows/ci.yml)
+
 **Turn any GitHub repository into an interactive 120fps silicon die shot** — powered by a Squarified Treemap layout, zero-allocation QuadTree spatial indexing, semantic zoom, and live GitHub Trees API loading.
 
 **Live demo:** [https://atlas.selena.ink](https://atlas.selena.ink)
