@@ -3,6 +3,8 @@ import {
   buildShareableRepoUrl,
   encodePathSegments,
   fetchGitHubRepo,
+  fetchGitHistory,
+  fetchGitSnapshot,
   fetchRawFilePreview,
   parseRepoInput,
   parseRepoQueryParam,
@@ -126,6 +128,7 @@ describe('fetchGitHubRepo & fetchRawFilePreview', () => {
       if (url.includes('/git/trees/')) {
         return new Response(
           JSON.stringify({
+            sha: 'head',
             truncated: false,
             tree: [
               { path: 'src/index.ts', type: 'blob', size: 512 },
@@ -144,6 +147,7 @@ describe('fetchGitHubRepo & fetchRawFilePreview', () => {
     const dataset = await fetchGitHubRepo('acme', 'demo', 'feat/c#1');
     expect(dataset.branch).toBe('feat/c#1');
     expect(dataset.defaultBranch).toBe('main');
+    expect(dataset.treeSha).toBe('head');
     expect(requestedUrls[1]).toBe(
       'https://api.github.com/repos/acme/demo/git/trees/feat/c%231?recursive=1',
     );
@@ -237,5 +241,114 @@ describe('fetchGitHubRepo & fetchRawFilePreview', () => {
 
     await expect(promise).rejects.toThrow();
     expect(streamCancelled).toBe(true);
+  });
+});
+
+describe('Git time travel', () => {
+  const repo = {
+    owner: 'acme', repo: 'demo', branch: 'feat/c#1', defaultBranch: 'main',
+    source: 'github' as const, id: 'gh:acme/demo@feat/c#1', files: [{ path: 'new.ts', size: 10 }],
+  };
+  const revision = {
+    sha: 'commit-1', treeSha: 'tree-1', date: '2025-01-01T10:00:00Z',
+    message: 'Commit 1', author: 'Ada',
+  };
+
+  function mockHistory(total: number) {
+    return vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      const page = Number(url.searchParams.get('page'));
+      const size = Number(url.searchParams.get('per_page'));
+      const latest = total - (page - 1) * size;
+      const commits = Array.from({ length: Math.min(size, latest) }, (_, i) => ({
+        sha: `commit-${latest - i}`,
+        commit: {
+          tree: { sha: `tree-${latest - i}` },
+          message: `Commit ${latest - i}\r\n\r\nBody`,
+          author: { name: 'Ada', date: '2024-12-18T12:00:00Z' },
+          committer: { name: 'Web', date: revision.date },
+        },
+      }));
+      const headers = new Headers();
+      if (size < total) {
+        headers.set('Link', `<${url.origin}${url.pathname}?per_page=${size}&page=${Math.ceil(total / size)}>; rel="last"`);
+      }
+      return Response.json(commits, { headers });
+    });
+  }
+
+  it('reads a selected branch, pins further pages to its commit and returns oldest first', async () => {
+    const fetch = mockHistory(3);
+    const signal = new AbortController().signal;
+    const { revisions, total } = await fetchGitHistory(repo, ' token ', signal);
+    expect(total).toBe(3);
+    expect(revisions.map((r) => r.sha)).toEqual(['commit-1', 'commit-2', 'commit-3']);
+    expect(revisions[0]).toEqual(revision);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    for (const [index, [input, options]] of fetch.mock.calls.entries()) {
+      const url = new URL(String(input));
+      expect(url.pathname).toBe('/repos/acme/demo/commits');
+      expect(url.searchParams.get('sha')).toBe(index === 0 ? repo.branch : 'commit-3');
+      expect(options?.signal).toBe(signal);
+      expect(new Headers(options?.headers).get('Authorization')).toBe('Bearer token');
+    }
+  });
+
+  it.each([[1, 1, 1], [230, 24, 4], [100001, 12, 12]])(
+    'samples %i commits with both endpoints and bounded requests',
+    async (total, count, requests) => {
+      const fetch = mockHistory(total);
+      const history = await fetchGitHistory(repo);
+      expect(history.total).toBe(total);
+      expect(history.revisions).toHaveLength(count);
+      const numbers = history.revisions.map((r) => Number(r.sha.split('-')[1]));
+      expect(numbers[0]).toBe(1);
+      expect(numbers.at(-1)).toBe(total);
+      expect(numbers).toEqual(Array.from(new Set(numbers)).sort((a, b) => a - b));
+      expect(fetch).toHaveBeenCalledTimes(requests);
+    },
+  );
+
+  it('stops loading on GitHub errors and honors aborts', async () => {
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 429 }));
+    await expect(fetchGitHistory(repo)).rejects.toThrow(/rate limit/i);
+    await expect(fetchGitSnapshot(repo, revision)).rejects.toThrow(/rate limit/i);
+    const signal = AbortSignal.abort();
+    await expect(fetchGitHistory(repo, undefined, signal)).rejects.toMatchObject({ name: 'AbortError' });
+    await expect(fetchGitSnapshot(repo, revision, undefined, signal)).rejects.toMatchObject({ name: 'AbortError' });
+    await expect(fetchGitSnapshot(repo, { ...revision, treeSha: '../escape' })).rejects.toThrow(/Invalid/);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('requests the revision tree, preserving its commit SHA for previews and shared URLs', async () => {
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({
+      sha: revision.treeSha, truncated: true, tree: [
+        { path: 'old.ts', type: 'blob', size: 123 },
+        { path: 'src', type: 'tree' },
+        { path: '../secret', type: 'blob' },
+      ],
+    }));
+    const signal = new AbortController().signal;
+    const snapshot = await fetchGitSnapshot(repo, revision, 'token', signal);
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(
+      'https://api.github.com/repos/acme/demo/git/trees/tree-1?recursive=1',
+      { signal, headers: expect.objectContaining({ Authorization: 'Bearer token' }) },
+    );
+    expect(snapshot).toEqual({
+      ...repo, id: 'gh:acme/demo@commit-1', treeSha: revision.treeSha, branch: revision.sha,
+      truncated: true, files: [{ path: 'old.ts', size: 123 }],
+    });
+    const url = new URL(buildShareableRepoUrl('https://atlas.selena.ink/', snapshot));
+    expect(parseRepoQueryParam(url.search)?.branch).toBe(revision.sha);
+  });
+
+  it('reuses the current files when GitHub reports the same tree or commit SHA', async () => {
+    const fetch = vi.spyOn(globalThis, 'fetch');
+    for (const treeSha of [revision.treeSha, revision.sha]) {
+      const snapshot = await fetchGitSnapshot({ ...repo, treeSha }, revision);
+      expect(snapshot.files).toBe(repo.files);
+      expect(snapshot.branch).toBe(revision.sha);
+    }
+    expect(fetch).not.toHaveBeenCalled();
   });
 });

@@ -93,9 +93,14 @@ export function buildShareableRepoUrl(
     branch?: string;
     defaultBranch?: string;
   },
+  replay = false,
 ): string {
   const url = new URL(currentHref);
-  if (target.source === 'github') {
+  url.searchParams.delete('replay');
+  if (replay && target.branch) {
+    url.searchParams.delete('repo');
+    url.searchParams.set('replay', target.branch.slice(0, 7));
+  } else if (target.source === 'github') {
     const preserveBranch =
       Boolean(target.branch) &&
       (target.defaultBranch === undefined || target.branch !== target.defaultBranch);
@@ -121,6 +126,7 @@ interface GitHubTreeItem {
 }
 
 interface GitHubTreeResponse {
+  sha?: string;
   truncated?: boolean;
   tree: GitHubTreeItem[];
 }
@@ -136,6 +142,13 @@ function buildHeaders(token?: string): HeadersInit {
   return headers;
 }
 
+function repoApi(owner: string, repo: string): string {
+  if (!owner || !repo || hasDotSegment(owner) || hasDotSegment(repo)) {
+    throw new Error('Invalid repository owner or name.');
+  }
+  return `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+}
+
 export async function fetchGitHubRepo(
   owner: string,
   repo: string,
@@ -143,15 +156,8 @@ export async function fetchGitHubRepo(
   token?: string,
   signal?: AbortSignal,
 ): Promise<RepoDataset> {
-  if (!owner || !repo || hasDotSegment(owner) || hasDotSegment(repo)) {
-    throw new Error('Invalid repository owner or name.');
-  }
   const headers = buildHeaders(token);
-
-  const metaRes = await fetch(`https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`, {
-    headers,
-    signal,
-  });
+  const metaRes = await fetch(repoApi(owner, repo), { headers, signal });
 
   if (metaRes.status === 404) {
     throw new Error(`Repository "${owner}/${repo}" was not found (or is private).`);
@@ -172,8 +178,27 @@ export async function fetchGitHubRepo(
     throw new Error(`Invalid branch name "${branch}".`);
   }
 
+  return {
+    id: `gh:${owner}/${repo}@${branch}`,
+    owner,
+    repo,
+    branch,
+    defaultBranch,
+    description: meta.description ?? undefined,
+    source: 'github',
+    ...(await fetchGitTree(owner, repo, branch, headers, signal)),
+  };
+}
+
+async function fetchGitTree(
+  owner: string,
+  repo: string,
+  ref: string,
+  headers: HeadersInit,
+  signal?: AbortSignal,
+) {
   const treeRes = await fetch(
-    `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/trees/${encodePathSegments(branch)}?recursive=1`,
+    `${repoApi(owner, repo)}/git/trees/${encodePathSegments(ref)}?recursive=1`,
     { headers, signal },
   );
 
@@ -183,7 +208,7 @@ export async function fetchGitHubRepo(
     );
   }
   if (!treeRes.ok) {
-    throw new Error(`Could not fetch tree for ${owner}/${repo}@${branch} (${treeRes.status}).`);
+    throw new Error(`Could not fetch tree for ${owner}/${repo}@${ref} (${treeRes.status}).`);
   }
 
   const treeData = (await treeRes.json()) as GitHubTreeResponse;
@@ -196,16 +221,118 @@ export async function fetchGitHubRepo(
     });
   }
 
+  return { treeSha: treeData.sha, truncated: Boolean(treeData.truncated), files };
+}
+
+export interface GitRevision {
+  sha: string;
+  treeSha: string;
+  date: string;
+  message: string;
+  author: string;
+}
+
+interface GitHubCommit {
+  sha: string;
+  commit: {
+    tree: { sha: string };
+    message: string;
+    author: { name: string; date: string } | null;
+    committer: { name: string; date: string } | null;
+  };
+}
+
+function toRevision({ sha, commit }: GitHubCommit): GitRevision {
   return {
-    id: `gh:${owner}/${repo}@${branch}`,
-    owner,
-    repo,
-    branch,
-    defaultBranch,
-    description: meta.description ?? undefined,
-    source: 'github',
-    truncated: Boolean(treeData.truncated),
-    files,
+    sha,
+    treeSha: commit.tree.sha,
+    date: commit.committer?.date || commit.author?.date || '',
+    message: commit.message.split(/\r?\n/, 1)[0],
+    author: commit.author?.name || commit.committer?.name || 'Unknown',
+  };
+}
+
+export async function fetchGitHistory(
+  repo: RepoDataset,
+  token?: string,
+  signal?: AbortSignal,
+): Promise<{ revisions: GitRevision[]; total: number }> {
+  if (repo.source !== 'github' || !repo.branch || hasDotSegment(repo.branch)) {
+    throw new Error('Choose a GitHub repository and branch to load commit history.');
+  }
+  const endpoint = `${repoApi(repo.owner, repo.repo)}/commits`;
+  const headers = buildHeaders(token);
+  async function loadPage(sha: string, page: number, pageSize: number) {
+    signal?.throwIfAborted();
+    const params = new URLSearchParams({ sha, per_page: String(pageSize), page: String(page) });
+    const res = await fetch(`${endpoint}?${params}`, { headers, signal });
+    if (res.status === 403 || res.status === 429) {
+      throw new Error('GitHub API rate limit reached. Add a read-only token in "Token / Keys" or try later.');
+    }
+    if (!res.ok) throw new Error(`Could not load GitHub commit history (${res.status}).`);
+    const commits = (await res.json()) as GitHubCommit[];
+    return { commits, link: res.headers.get('Link') };
+  }
+
+  // At one commit per page the last page number is the exact commit count.
+  // Pin all following requests to that same HEAD in case the branch advances.
+  const first = await loadPage(repo.branch, 1, 1);
+  const head = first.commits[0];
+  if (!head) throw new Error('No commits found on this branch.');
+  const last = first.link?.match(/<([^>]+)>;\s*rel="last"/i);
+  const total = last ? Number(new URL(last[1]).searchParams.get('page')) : 1;
+  if (!Number.isSafeInteger(total) || total < 1 || (!last && first.link)) {
+    throw new Error('Could not determine the length of the GitHub commit history.');
+  }
+  const revisions = [toRevision(head)];
+  // Fetch each needed page only once. For large histories, jump straight to
+  // individual commits so we never download thousands of unused records.
+  const pageSize = total <= 1000 ? 100 : 1;
+  const count = Math.min(total, pageSize === 1 ? 12 : 24);
+  const offsets = new Map<number, number[]>();
+  for (let i = 1; i < count; i++) {
+    const index = Math.round((i * (total - 1)) / (count - 1));
+    const page = Math.floor(index / pageSize) + 1;
+    const positions = offsets.get(page) ?? [];
+    positions.push(index % pageSize);
+    offsets.set(page, positions);
+  }
+
+  const pages = Array.from(offsets);
+  for (let i = 0; i < pages.length; i += 3) {
+    const batch = await Promise.all(pages.slice(i, i + 3).map(async ([page, positions]) => {
+      const { commits } = await loadPage(head.sha, page, pageSize);
+      return positions.map((position) => {
+        if (!commits[position]) throw new Error('GitHub returned incomplete commit history. Try again.');
+        return toRevision(commits[position]);
+      });
+    }));
+    revisions.push(...batch.flat());
+  }
+  return { revisions: revisions.reverse(), total };
+}
+
+export async function fetchGitSnapshot(
+  repo: RepoDataset,
+  revision: GitRevision,
+  token?: string,
+  signal?: AbortSignal,
+): Promise<RepoDataset> {
+  signal?.throwIfAborted();
+  const { sha, treeSha } = revision;
+  if (repo.source !== 'github' || !sha || !treeSha || hasDotSegment(sha) || hasDotSegment(treeSha)) {
+    throw new Error('Invalid GitHub revision.');
+  }
+  // The Trees API may report the resolved commit SHA when queried by branch.
+  const tree = repo.treeSha === treeSha || repo.treeSha === sha
+    ? { files: repo.files, truncated: repo.truncated }
+    : await fetchGitTree(repo.owner, repo.repo, treeSha, buildHeaders(token), signal);
+  return {
+    ...repo,
+    ...tree,
+    id: `gh:${repo.owner}/${repo.repo}@${sha}`,
+    branch: sha,
+    treeSha,
   };
 }
 
