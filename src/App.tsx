@@ -1,4 +1,4 @@
-import { useCallback, useDeferredValue, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
+import { useCallback, useDeferredValue, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   buildShareableRepoUrl,
   encodePathSegments,
@@ -120,7 +120,7 @@ export function App() {
     });
   }, [layout, activeSearchQuery, languageFilter]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const renderer = new AtlasRenderer(canvas, {
@@ -155,7 +155,8 @@ export function App() {
     };
   }, []);
 
-  useEffect(() => {
+  // Swap the hit-test tree before the new commit metadata is painted.
+  useLayoutEffect(() => {
     previewAbortRef.current?.abort();
     previewAbortRef.current = null;
     setSelectedFile(null);
