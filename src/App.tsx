@@ -1,4 +1,4 @@
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useDeferredValue, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   buildShareableRepoUrl,
   encodePathSegments,
@@ -8,6 +8,9 @@ import {
   parseRepoQueryParam,
 } from './data/github';
 import { formatBytes } from './data/languages';
+import { replay } from './data/replay';
+import { TimeTravel, TimeTravelButton } from './TimeTravel';
+import { useTimeTravel } from './useTimeTravel';
 import { PRESET_DATASETS } from './data/presets';
 import type { FileRect, PerfStats, RepoDataset } from './data/types';
 import { AtlasRenderer } from './engine/renderer';
@@ -62,16 +65,25 @@ export function App() {
   const loadAbortRef = useRef<AbortController | null>(null);
   const previewAbortRef = useRef<AbortController | null>(null);
 
-  const [dataset, setDataset] = useState<RepoDataset | null>(() =>
+  const initialReplayIndex = useMemo(() => {
+    const ref = new URLSearchParams(window.location.search).get('replay');
+    return initialRepoTarget ? -1 : replay.findIndex(({ revision }) => revision.sha.slice(0, 7) === ref);
+  }, [initialRepoTarget]);
+
+  const [baseRepo, setBaseRepo] = useState<RepoDataset | null>(() =>
     initialRepoTarget ? null : PRESET_DATASETS[0],
   );
   const [repoInput, setRepoInput] = useState(() => {
-    if (!initialRepoTarget) return 'facebook/react';
+    if (!initialRepoTarget) return initialReplayIndex >= 0 ? 'ieuforu/repoatlas' : 'facebook/react';
     return initialRepoTarget.branch
       ? `${initialRepoTarget.owner}/${initialRepoTarget.repo}/tree/${initialRepoTarget.branch}`
       : `${initialRepoTarget.owner}/${initialRepoTarget.repo}`;
   });
   const [token, setToken] = useState('');
+  const travel = useTimeTravel(baseRepo, token, initialReplayIndex);
+  const frame = travel.frame;
+  const dataset = frame?.dataset ?? baseRepo;
+  const isReplay = travel.demo && !!frame;
   const [loadingRepo, setLoadingRepo] = useState<boolean>(initialRepoTarget !== null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [exportingPng, setExportingPng] = useState(false);
@@ -89,6 +101,7 @@ export function App() {
   const [previewText, setPreviewText] = useState<string | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
+  const pauseForInspection = useEffectEvent(travel.pause);
   const [perf, setPerf] = useState<PerfStats>(DEFAULT_PERF);
 
   const layout: AtlasLayout | null = useMemo(
@@ -107,11 +120,12 @@ export function App() {
     });
   }, [layout, activeSearchQuery, languageFilter]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const renderer = new AtlasRenderer(canvas, {
       onSelectFile: (file) => {
+        if (file) pauseForInspection();
         previewAbortRef.current?.abort();
         previewAbortRef.current = null;
         setSelectedFile(file);
@@ -141,18 +155,21 @@ export function App() {
     };
   }, []);
 
-  useEffect(() => {
+  // Swap the hit-test tree before the new commit metadata is painted.
+  useLayoutEffect(() => {
     previewAbortRef.current?.abort();
     previewAbortRef.current = null;
     setSelectedFile(null);
     setPreviewLoading(false);
     setPreviewText(null);
     setPreviewError(null);
+    rendererRef.current?.setLayout(layout, frame);
+  }, [layout, frame]);
+
+  useEffect(() => {
     setLanguageFilter(null);
     setSearchQuery('');
-    rendererRef.current?.setFilters('', null);
-    rendererRef.current?.setLayout(layout);
-  }, [layout]);
+  }, [baseRepo, isReplay]);
 
   useEffect(() => {
     rendererRef.current?.setXRay(xray);
@@ -163,8 +180,12 @@ export function App() {
   }, [activeSearchQuery, languageFilter]);
 
   useEffect(() => {
-    rendererRef.current?.setMinimapVisible(!zenMode);
-  }, [zenMode]);
+    const narrow = window.matchMedia('(max-width: 840px)');
+    const update = () => rendererRef.current?.setMinimapVisible(!zenMode && !(travel.open && narrow.matches));
+    update();
+    narrow.addEventListener('change', update);
+    return () => narrow.removeEventListener('change', update);
+  }, [zenMode, travel.open]);
 
   // Light-dismiss fallback for browsers lacking <dialog closedby="any">
   useEffect(() => {
@@ -213,18 +234,13 @@ export function App() {
       .then((loaded) => {
         if (controller.signal.aborted) return;
         pendingInitialRepoRef.current = false;
-        if (loaded.files.length === 0) {
-          setLoadError(`Repository "${initialRepoTarget.owner}/${initialRepoTarget.repo}" has no blob files.`);
-          setDataset((prev) => prev ?? PRESET_DATASETS[0]);
-        } else {
-          setDataset(loaded);
-        }
+        setBaseRepo(loaded);
       })
       .catch((err: unknown) => {
         if (controller.signal.aborted) return;
         pendingInitialRepoRef.current = false;
         setLoadError(err instanceof Error ? err.message : 'Failed to load repository.');
-        setDataset((prev) => prev ?? PRESET_DATASETS[0]);
+        setBaseRepo((prev) => prev ?? PRESET_DATASETS[0]);
       })
       .finally(() => {
         if (!controller.signal.aborted) {
@@ -242,11 +258,11 @@ export function App() {
     if (pendingInitialRepoRef.current && dataset.source !== 'github') return;
     document.title =
       dataset.source === 'github' ? `${dataset.owner}/${dataset.repo} — RepoAtlas` : DEFAULT_TITLE;
-    const nextUrl = buildShareableRepoUrl(window.location.href, dataset);
+    const nextUrl = buildShareableRepoUrl(window.location.href, dataset, isReplay);
     if (nextUrl !== window.location.href) {
       window.history.replaceState(null, '', nextUrl);
     }
-  }, [dataset]);
+  }, [dataset, isReplay]);
 
   useEffect(() => {
     return () => {
@@ -262,7 +278,8 @@ export function App() {
     if (!renderer || !dataset || !layout || exportingPng) return;
     setExportingPng(true);
     try {
-      const slug = `${dataset.owner}/${dataset.repo}`;
+      const revision = frame ? `@${dataset.branch.slice(0, 7)}` : '';
+      const slug = `${dataset.owner}/${dataset.repo}${revision}`;
       const blob = await renderer.exportDieShotPng({
         repoSlug: slug,
         fileCount: layout.files.length,
@@ -274,7 +291,7 @@ export function App() {
       const safeName = `${dataset.owner}-${dataset.repo}`.replace(/[^A-Za-z0-9_.-]+/g, '-');
       const link = document.createElement('a');
       link.href = url;
-      link.download = `repoatlas-${safeName}.png`;
+      link.download = `repoatlas-${safeName}${revision}.png`;
       document.body.append(link);
       link.click();
       link.remove();
@@ -282,10 +299,10 @@ export function App() {
     } finally {
       setExportingPng(false);
     }
-  }, [dataset, exportingPng, layout]);
+  }, [dataset, exportingPng, layout, frame]);
 
   const handleCopyLink = useCallback(async () => {
-    const shareUrl = dataset ? buildShareableRepoUrl(window.location.href, dataset) : window.location.href;
+    const shareUrl = dataset ? buildShareableRepoUrl(window.location.href, dataset, isReplay) : window.location.href;
     if (copyTimerRef.current !== null) {
       window.clearTimeout(copyTimerRef.current);
       copyTimerRef.current = null;
@@ -314,7 +331,7 @@ export function App() {
       setCopyMessage('');
       copyTimerRef.current = null;
     }, 2000);
-  }, [dataset]);
+  }, [dataset, isReplay]);
 
   // Keyboard shortcuts: Q (QuadTree X-Ray), 0 (Fit All), H (Record View), S (Save PNG), / (Focus Search)
   useEffect(() => {
@@ -353,6 +370,7 @@ export function App() {
       return;
     }
 
+    travel.close();
     loadAbortRef.current?.abort();
     const controller = new AbortController();
     loadAbortRef.current = controller;
@@ -363,16 +381,11 @@ export function App() {
     try {
       const loaded = await fetchGitHubRepo(parsed.owner, parsed.repo, parsed.branch, token, controller.signal);
       if (controller.signal.aborted) return;
-      if (loaded.files.length === 0) {
-        setLoadError(`Repository "${parsed.owner}/${parsed.repo}" has no blob files.`);
-        setDataset((prev) => prev ?? PRESET_DATASETS[0]);
-      } else {
-        setDataset(loaded);
-      }
+      setBaseRepo(loaded);
     } catch (err) {
       if (controller.signal.aborted) return;
       setLoadError(err instanceof Error ? err.message : 'Failed to load repository.');
-      setDataset((prev) => prev ?? PRESET_DATASETS[0]);
+      setBaseRepo((prev) => prev ?? PRESET_DATASETS[0]);
     } finally {
       if (!controller.signal.aborted) {
         setLoadingRepo(false);
@@ -472,11 +485,12 @@ export function App() {
                       type="button"
                       className={`btn-chip ${dataset?.id === preset.id ? 'is-active' : ''}`}
                       onClick={() => {
+                        travel.close();
                         loadAbortRef.current?.abort();
                         pendingInitialRepoRef.current = false;
                         setLoadingRepo(false);
                         setLoadError(null);
-                        setDataset(preset);
+                        setBaseRepo(preset);
                       }}
                     >
                       {presetLabels[preset.id] ?? preset.repo}
@@ -557,6 +571,7 @@ export function App() {
             </header>
 
             <section className="filter-bar" aria-label="Search and language filters">
+              <TimeTravelButton travel={travel} disabled={loadingRepo || !baseRepo} />
               <div className="search-wrap">
                 <input
                   ref={searchInputRef}
@@ -580,6 +595,11 @@ export function App() {
               </div>
 
               <div className="lang-strip">
+                {languageFilter && !layout?.languages.slice(0, 6).some((lang) => lang.language === languageFilter) && (
+                  <button className="lang-chip is-active" onClick={() => setLanguageFilter(null)}>
+                    {languageFilter} ×
+                  </button>
+                )}
                 {(layout?.languages ?? []).slice(0, 6).map((lang) => {
                   const active = languageFilter === lang.language;
                   return (
@@ -611,45 +631,53 @@ export function App() {
               </div>
             )}
 
+            {dataset?.files.length === 0 && (
+              <div className="warn-pill">This revision has no files.</div>
+            )}
+
             {dataset?.truncated && (
               <div className="warn-pill">
-                GitHub truncated tree at 100k+ entries; displaying returned blobs.
+                GitHub returned a partial tree. File counts and sizes are incomplete.
               </div>
             )}
           </div>
 
-          <aside className="perf-hud" aria-label="Spatial index and rendering performance">
-            <div className="perf-cell">
-              <span className="perf-label">FPS</span>
-              <span className="perf-value">{perf.fps}</span>
-            </div>
-            <div className="perf-cell">
-              <span className="perf-label">FRAME</span>
-              <span className="perf-value">{perf.frameMs.toFixed(1)} ms</span>
-            </div>
-            <div className="perf-cell">
-              <span className="perf-label">QT QUERY</span>
-              <span className="perf-value">{perf.queryMs.toFixed(2)} ms</span>
-            </div>
-            <div className="perf-cell">
-              <span className="perf-label">VISIBLE</span>
-              <span className="perf-value">
-                {perf.drawnFiles.toLocaleString()} / {perf.totalFiles.toLocaleString()}
-              </span>
-            </div>
-            <div className="perf-cell">
-              <span className="perf-label">CULLED</span>
-              <span className="perf-value perf-cyan">{perf.culledPct.toFixed(1)}%</span>
-            </div>
-            <div className="perf-cell">
-              <span className="perf-label">ZOOM</span>
-              <span className="perf-value">{perf.zoom.toFixed(2)}×</span>
-            </div>
-            <div className="perf-cell">
-              <span className="perf-label">LAYOUT</span>
-              <span className="perf-value">{(layout?.buildMs ?? 0).toFixed(0)} ms</span>
-            </div>
-          </aside>
+          {travel.open ? (
+            <TimeTravel travel={travel} />
+          ) : (
+            <aside className="perf-hud" aria-label="Spatial index and rendering performance">
+              <div className="perf-cell">
+                <span className="perf-label">FPS</span>
+                <span className="perf-value">{perf.fps}</span>
+              </div>
+              <div className="perf-cell">
+                <span className="perf-label">FRAME</span>
+                <span className="perf-value">{perf.frameMs.toFixed(1)} ms</span>
+              </div>
+              <div className="perf-cell">
+                <span className="perf-label">QT QUERY</span>
+                <span className="perf-value">{perf.queryMs.toFixed(2)} ms</span>
+              </div>
+              <div className="perf-cell">
+                <span className="perf-label">VISIBLE</span>
+                <span className="perf-value">
+                  {perf.drawnFiles.toLocaleString()} / {perf.totalFiles.toLocaleString()}
+                </span>
+              </div>
+              <div className="perf-cell">
+                <span className="perf-label">CULLED</span>
+                <span className="perf-value perf-cyan">{perf.culledPct.toFixed(1)}%</span>
+              </div>
+              <div className="perf-cell">
+                <span className="perf-label">ZOOM</span>
+                <span className="perf-value">{perf.zoom.toFixed(2)}×</span>
+              </div>
+              <div className="perf-cell">
+                <span className="perf-label">LAYOUT</span>
+                <span className="perf-value">{(layout?.buildMs ?? 0).toFixed(0)} ms</span>
+              </div>
+            </aside>
+          )}
 
           {selectedFile && (
             <aside className="inspector-card" aria-label="Selected file details">

@@ -1,0 +1,183 @@
+[
+  {
+    "sha": "e0912fb5b1fe3740a2f5776f66c1dc5ebb2c23f4",
+    "treeSha": "0380526190542bbccb4481ff33df1382adcf477f",
+    "date": "2026-12-02T06:35:29Z",
+    "author": "ieuforu",
+    "message": "feat: initial RepoAtlas 120fps infinite canvas GitHub repo explorer",
+    "changes": {
+      ".gitignore": 36,
+      "README.md": 2353,
+      "index.html": 827,
+      "package.json": 539,
+      "pnpm-lock.yaml": 46433,
+      "pnpm-workspace.yaml": 45,
+      "src/App.tsx": 19030,
+      "src/data/github.ts": 4441,
+      "src/data/languages.ts": 3088,
+      "src/data/presets.ts": 10192,
+      "src/data/types.ts": 1026,
+      "src/engine/quadtree.test.ts": 1425,
+      "src/engine/quadtree.ts": 4534,
+      "src/engine/renderer.ts": 21587,
+      "src/engine/treemap.test.ts": 1393,
+      "src/engine/treemap.ts": 9489,
+      "src/engine/viewport.ts": 1683,
+      "src/main.tsx": 236,
+      "src/styles.css": 8918,
+      "tsconfig.json": 508,
+      "vite.config.ts": 136
+    }
+  },
+  {
+    "sha": "f9cae4e0e26f5a5ef82636ee8f6f08d95e09eb7d",
+    "treeSha": "f1182e2d1cb9719fa54e0974443460100846be16",
+    "date": "2026-12-02T06:45:07Z",
+    "author": "ieuforu",
+    "message": "feat: add Die Shot, Blueprint, and 2.5D City visual style tabs",
+    "changes": {
+      "README.md": 2924,
+      "src/App.tsx": 20495,
+      "src/engine/quadtree.ts": 4567,
+      "src/engine/renderer.ts": 30150,
+      "src/engine/themes.ts": 6631,
+      "src/styles.css": 11196
+    }
+  },
+  {
+    "sha": "4980fd596c838cdf7ce4ed1fe3ab122e0d616de3",
+    "treeSha": "3313d9d3a4ee015458579b0a69128411ede6cd49",
+    "date": "2026-12-02T06:50:38Z",
+    "author": "ieuforu",
+    "message": "perf: add offscreen atlas LOD cache and remove canvas backdrop-filter churn",
+    "changes": {
+      "src/engine/renderer.ts": 31995,
+      "src/styles.css": 10980
+    }
+  },
+  {
+    "sha": "ea5efbe9ff23c000687ecccdeef3183995d92b6f",
+    "treeSha": "1151a06504a12e3be6ea1ee4fc308eff5f6cf158",
+    "date": "2026-12-02T06:57:08Z",
+    "author": "ieuforu",
+    "message": "refactor: focus RepoAtlas on Silicon Die Shot aesthetic and add Pages workflow",
+    "changes": {
+      ".github/workflows/pages.yml": 848,
+      "README.md": 2320,
+      "src/App.tsx": 19305,
+      "src/engine/renderer.ts": 24318,
+      "src/engine/themes.ts": 1698,
+      "src/engine/viewport.ts": 1682,
+      "src/styles.css": 9236,
+      "vite.config.ts": 150
+    }
+  },
+  {
+    "sha": "b6dbb0eb8e16ed4c39b834db972eab86c5c83c3d",
+    "treeSha": "cd045f0626e7e19b65bec74e14122b496bae0ab0",
+    "date": "2026-12-02T07:06:26Z",
+    "author": "ieuforu",
+    "message": "feat: add GitHub link, live demo URL, and Caddy deploy config",
+    "changes": {
+      ".github/workflows/pages.yml": null,
+      "README.md": 2389,
+      "deploy/repoatlas.caddy": 394,
+      "src/App.tsx": 19571
+    }
+  },
+  {
+    "sha": "aeb06e47e54cd02ed1a93e1ee75de74c6f5711d2",
+    "treeSha": "aa46eada4b39af5cc8c11418680150560d934c03",
+    "date": "2026-12-04T02:40:30Z",
+    "author": "ieuforu",
+    "message": "feat: add ?repo= shareable links, high-res PNG die-shot export, and OG social card",
+    "changes": {
+      "README.md": 2525,
+      "index.html": 2312,
+      "public/og.png": 384758,
+      "src/App.tsx": 25730,
+      "src/data/github.test.ts": 1443,
+      "src/data/github.ts": 5054,
+      "src/engine/renderer.ts": 27682,
+      "src/styles.css": 10193
+    }
+  },
+  {
+    "sha": "07e8308ee469d462648386470e795983edb7c08d",
+    "treeSha": "2fab318d5fd37d3ccebcce89d6ecb2e02650f6ac",
+    "date": "2026-12-04T07:53:40Z",
+    "author": "ieuforu",
+    "message": "chore: upgrade to TypeScript 7.0.2, Vite 8, and Vitest 5",
+    "changes": {
+      "pnpm-lock.yaml": 30486,
+      "src/vite-env.d.ts": 38
+    }
+  },
+  {
+    "sha": "68dadac5162f1c21d912f8ae5c168717f90b793b",
+    "treeSha": "a25809d6f22f53e18f493b8b67a5aa40b710842e",
+    "date": "2026-12-12T09:20:51Z",
+    "author": "ieuforu",
+    "message": "perf: demand-driven canvas rendering, fast search filtering, and preview/branch fixes",
+    "changes": {
+      "src/App.tsx": 27706,
+      "src/data/github.test.ts": 5975,
+      "src/data/github.ts": 7791,
+      "src/data/presets.ts": 10503,
+      "src/data/types.ts": 1124,
+      "src/engine/renderer.ts": 33641,
+      "src/engine/treemap.test.ts": 2485,
+      "src/engine/treemap.ts": 10036,
+      "src/styles.css": 10215
+    }
+  },
+  {
+    "sha": "7157bf662474bd3d0af7f81f83524f360ae462df",
+    "treeSha": "0de4662b548d8d6a48eab3e0916704f4240acff2",
+    "date": "2026-12-12T11:26:43Z",
+    "author": "ieuforu",
+    "message": "ci: add GitHub Actions workflow and MIT license (#1)",
+    "changes": {
+      ".github/workflows/ci.yml": 697,
+      "LICENSE": 1064
+    }
+  },
+  {
+    "sha": "7d5bb325c6860967a625bf5103c9332fb53f08e9",
+    "treeSha": "5af63956d7567a913c8ef7f481890076cfd79c42",
+    "date": "2026-12-12T11:41:41Z",
+    "author": "ieuforu",
+    "message": "docs: add CI status badge to README (#2)",
+    "changes": {
+      "README.md": 2670
+    }
+  },
+  {
+    "sha": "fdb233c82c817b7ec0ec095cd75916b4e9c7597e",
+    "treeSha": "8f7ec10540cc79e66503c664779b531c7c7dfe46",
+    "date": "2026-12-12T13:15:44Z",
+    "author": "ieuforu",
+    "message": "docs: embed silicon die-shot preview in README (#3)",
+    "changes": {
+      "README.md": 2724
+    }
+  },
+  {
+    "sha": "f94b2bfd5978b684a1c83dae712df0e31dbde254",
+    "treeSha": "693371333f2da67654dd3213797ea602f1d158ab",
+    "date": "2026-12-12T14:35:19Z",
+    "author": "ieuforu",
+    "message": "fix: harden GitHub URL parsing, QuadTree bounds/stamps, treemap geometry, and offscreen LOD cache (#4)",
+    "changes": {
+      "src/App.tsx": 28806,
+      "src/data/github.test.ts": 8207,
+      "src/data/github.ts": 8863,
+      "src/engine/quadtree.test.ts": 3023,
+      "src/engine/quadtree.ts": 5103,
+      "src/engine/renderer.test.ts": 8631,
+      "src/engine/renderer.ts": 34953,
+      "src/engine/treemap.test.ts": 4510,
+      "src/engine/treemap.ts": 10679
+    }
+  }
+]

@@ -16,10 +16,21 @@
 - **Semantic Zoom & Inspector**: Zooming in reveals crisp filenames and file sizes; clicking any tile opens path, language, size, GitHub link, and on-demand source preview.
 - **Interactive Minimap, Shareable URLs & PNG Export**: Drag inside the bottom-right minimap to navigate, filter paths with `/`, press `H` for clean `Record View`, press `S` to export a high-res PNG die shot, share direct links via `?repo=owner/repo`, or test offline presets (`5k Monorepo`, `25k Stress`, `ieuforu/simulator-re`, `ieuforu/deskclub`).
 
+## Git Time Travel
+
+Choose **Git Time Travel · Demo** on any preset to replay RepoAtlas’s first 12 commits offline. Press ▶ or scrub the timeline. The demo uses real Git file paths and sizes from `e0912fb` through `f94b2bf`. Only source previews need a network request.
+
+To explore another repository, map an `owner/repo` or GitHub branch URL and choose **Git Time Travel**. The timeline opens at the latest commit. Press ▶ to replay from the beginning, use the step buttons or arrow keys on the slider, or choose **Latest**. Closing the panel restores the original map.
+
+- The panel compares each map to the **last displayed snapshot**, identified by its short SHA. Mint outlines show new paths, gold outlines show files whose byte sizes changed, and the red count shows removed paths. A rename counts as removal and addition. Edits with unchanged size are invisible. Partial trees skip comparisons.
+- Selecting a tile pauses playback. File links, source previews, PNG exports and **Copy Link** follow the displayed revision. A shared live snapshot opens at its pinned SHA. A demo link such as `?replay=e0912fb` restores the offline timeline.
+- GitHub returns commits reachable from the chosen ref, including merged history. RepoAtlas shows every commit up to 24, then samples 24 evenly spaced positions through 1,000 commits or 12 for longer histories. Both endpoints are included. The slider follows GitHub’s commit order.
+- History discovery uses up to 12 GitHub API requests. Trees load on demand and are cached in memory for the session. Each uncached tree can cost another request. Use **Token / Keys** to supply an optional read-only token if GitHub limits requests.
+
 ## Architecture
 
 ```
-GitHub Trees API / Presets
+GitHub Commits + Trees APIs / Presets / Offline replay
          │
          ▼
 Squarified Treemap (src/engine/treemap.ts)

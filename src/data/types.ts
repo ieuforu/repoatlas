@@ -8,6 +8,7 @@ export interface RepoDataset {
   owner: string;
   repo: string;
   branch: string;
+  treeSha?: string;
   defaultBranch?: string;
   description?: string;
   source: 'preset' | 'github';

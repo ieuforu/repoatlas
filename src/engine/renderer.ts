@@ -1,7 +1,9 @@
+import type { TreeChanges } from '../data/snapshots';
 import { formatBytes } from '../data/languages';
 import type { DirRect, FileRect, PerfStats, Rect } from '../data/types';
 import { rectIntersects } from './quadtree';
 import { DIE_PALETTE, getDieLanguageColor } from './themes';
+import { tileMotion } from './tileMotion';
 import type { AtlasLayout } from './treemap';
 import {
   computeFitViewport,
@@ -46,6 +48,9 @@ export class AtlasRenderer {
 
   private xray = false;
   private showMinimap = true;
+  private timeIndex?: number;
+  private transition?: { start: number; tiles: ReturnType<typeof tileMotion> };
+  private changes?: TreeChanges;
   private reducedMotion = false;
   private searchQuery = '';
   private languageFilter: string | null = null;
@@ -86,7 +91,7 @@ export class AtlasRenderer {
 
   private readonly handleVisibilityChange = () => {
     if (typeof document !== 'undefined' && !document.hidden) {
-      if (this.targetViewport !== null || this.pendingWhenHidden) {
+      if (this.targetViewport !== null || this.transition || this.pendingWhenHidden) {
         this.pendingWhenHidden = false;
         this.lastFrameTs = 0;
         this.scheduleFrame(this.targetViewport !== null);
@@ -147,7 +152,7 @@ export class AtlasRenderer {
       }
     }
 
-    if (this.targetViewport !== null && (typeof document === 'undefined' || !document.hidden)) {
+    if ((this.targetViewport !== null || this.transition) && (typeof document === 'undefined' || !document.hidden)) {
       this.rafId = requestAnimationFrame(this.runFrame);
     }
   };
@@ -211,7 +216,13 @@ export class AtlasRenderer {
     }
   }
 
-  setLayout(layout: AtlasLayout | null) {
+  setLayout(layout: AtlasLayout | null, frame?: { index: number; changes?: TreeChanges } | null) {
+    const previous = this.layout;
+    const previousIndex = this.timeIndex;
+    const keepCamera = previousIndex !== undefined && !!frame;
+    this.timeIndex = frame?.index;
+    this.transition = undefined;
+    this.changes = frame?.changes;
     this.layout = layout;
     this.selectedFileId = null;
     this.hoveredFile = null;
@@ -227,7 +238,13 @@ export class AtlasRenderer {
 
     this.buildMinimapCache(layout);
     this.buildAtlasCache();
-    this.viewport = computeFitViewport(layout.bounds, this.screenW, this.screenH);
+    if (!keepCamera) this.viewport = this.fitViewport(layout.bounds);
+    // Avoid interpolating arbitrary long jumps, or bypassing the cached LOD
+    // for large trees. Scrubbing always lands on the requested snapshot.
+    if (previous && keepCamera && Math.abs(frame.index - previousIndex) === 1
+      && !this.reducedMotion && previous.files.length <= 900 && layout.files.length <= 900) {
+      this.transition = { start: performance.now(), tiles: tileMotion(previous.files, layout.files) };
+    }
     this.targetViewport = null;
 
     if (typeof document !== 'undefined' && document.hidden) {
@@ -241,6 +258,7 @@ export class AtlasRenderer {
     }
     const t0 = performance.now();
     this.render();
+    if (this.transition) this.scheduleFrame();
     this.lastFrameMs = performance.now() - t0;
     this.clearPerfFlushTimer();
     this.perfDirty = false;
@@ -386,9 +404,18 @@ export class AtlasRenderer {
     });
   }
 
+  private fitViewport(bounds: Rect) {
+    if (this.timeIndex === undefined) return computeFitViewport(bounds, this.screenW, this.screenH);
+    const narrow = this.screenW <= 600;
+    const top = narrow ? 240 : this.screenW <= 1100 ? 170 : 136;
+    return computeFitViewport(bounds, this.screenW, this.screenH,
+      Math.min(top, this.screenH * 0.4), Math.min(narrow ? 200 : 154, this.screenH * 0.4), narrow ? 12 : 32,
+    );
+  }
+
   fitAll(instant = false) {
     if (!this.layout) return;
-    const target = computeFitViewport(this.layout.bounds, this.screenW, this.screenH);
+    const target = this.fitViewport(this.layout.bounds);
     if (instant || this.reducedMotion) {
       this.viewport = target;
       this.targetViewport = null;
@@ -431,9 +458,14 @@ export class AtlasRenderer {
 
   resize() {
     const rect = this.canvas.getBoundingClientRect();
+    const prevFit = this.layout && this.timeIndex !== undefined ? this.fitViewport(this.layout.bounds) : null;
     this.screenW = Math.max(320, rect.width || window.innerWidth);
     this.screenH = Math.max(240, rect.height || window.innerHeight);
     this.dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+    if (prevFit && this.layout && prevFit.scale === this.viewport.scale &&
+      prevFit.x === this.viewport.x && prevFit.y === this.viewport.y) {
+      this.viewport = this.fitViewport(this.layout.bounds);
+    }
 
     const nextW = Math.round(this.screenW * this.dpr);
     const nextH = Math.round(this.screenH * this.dpr);
@@ -445,6 +477,8 @@ export class AtlasRenderer {
   }
 
   handlePointerDown(e: PointerLike) {
+    // Hit testing uses the final QuadTree.
+    this.transition = undefined;
     if (e.pointerType === 'mouse' && (e.button ?? 0) !== 0) return;
     if (this.activePointerId !== null && e.pointerId !== undefined && e.pointerId !== this.activePointerId) {
       return;
@@ -480,6 +514,7 @@ export class AtlasRenderer {
   }
 
   handlePointerMove(e: PointerLike) {
+    if (this.transition && this.activePointerId === null) return;
     if (
       (this.draggingCanvas || this.draggingMinimap) &&
       this.activePointerId !== null &&
@@ -734,6 +769,12 @@ export class AtlasRenderer {
     const scale = this.viewport.scale;
 
     this.drawWaferGrid(ctx, viewBounds, scale);
+    let movingTiles: FileRect[] | undefined;
+    if (this.transition) {
+      const progress = (performance.now() - this.transition.start) / 340;
+      if (progress >= 1 || this.reducedMotion) this.transition = undefined;
+      else movingTiles = this.transition.tiles(progress);
+    }
 
     const qStart = performance.now();
     this.lastNodesVisited = this.layout.quadTree.queryRange(viewBounds, this.visibleFiles);
@@ -760,7 +801,7 @@ export class AtlasRenderer {
       );
     } else {
       this.drawDieFrameAndBlocks(ctx, viewBounds, scale);
-      this.drawDieCells(ctx, this.visibleFiles, scale, true, true);
+      this.drawDieCells(ctx, movingTiles ?? this.visibleFiles, scale, true, true);
     }
 
     if (this.hoveredFile) {
@@ -909,6 +950,17 @@ export class AtlasRenderer {
         ctx.strokeStyle = filterOn && matched ? DIE_PALETTE.tileMatchedStroke : DIE_PALETTE.tileStroke;
         ctx.lineWidth = (filterOn && matched ? 1.3 : 0.8) / scale;
         ctx.strokeRect(f.x, f.y, f.w, f.h);
+      }
+
+      // Bake change outlines into the overview too, so panning still
+      // uses one cached blit when thousands of files change at once.
+      if (this.changes && matched && sw >= 3 && sh >= 3) {
+        const added = this.changes.added.has(f.path);
+        if (added || this.changes.resized.has(f.path)) {
+          ctx.strokeStyle = added ? '#80e6bc' : '#ffd07e';
+          ctx.lineWidth = 2 / scale;
+          ctx.strokeRect(f.x, f.y, f.w, f.h);
+        }
       }
 
       if (allowLabels && sw >= 48 && sh >= 18 && (!filterOn || matched)) {
